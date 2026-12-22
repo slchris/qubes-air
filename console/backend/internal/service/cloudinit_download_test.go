@@ -149,3 +149,39 @@ func TestInstallerRejectsUntrustedHTTPSCertificate(t *testing.T) {
 	assert.False(t, run.installed(), run.calls)
 	assert.False(t, run.downloadRemains)
 }
+
+func TestInstallerRejectsZeroExitCurlWithoutFreshOutput(t *testing.T) {
+	cases := []struct {
+		name  string
+		tools installerTools
+	}{
+		{
+			name:  "missing output file on curl 8.14.1 zero exit",
+			tools: installerTools{curlSkipOutput: true},
+		},
+		{
+			name:  "stale pre-existing file matching pinned digest is cleared before curl runs",
+			tools: installerTools{curlSkipOutput: true, staleDownload: testPkgPayload},
+		},
+		{
+			name:  "empty output file is rejected as download failure",
+			tools: installerTools{curlEmptyOutput: true},
+		},
+		{
+			name:  "symlink output path is rejected as download failure",
+			tools: installerTools{curlSymlinkOutput: true},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := renderFixture(t)
+			run := runInstallerWithTools(t, out, "0", "", tc.tools)
+			assert.NotEqual(t, 0, run.code)
+			assert.Contains(t, run.marker, "download failed")
+			assert.NotContains(t, run.calls, "sha256sum",
+				"failed download must not fall through to digest check")
+			assert.False(t, run.installed(), run.calls)
+			assert.False(t, run.downloadRemains)
+		})
+	}
+}

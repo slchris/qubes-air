@@ -482,10 +482,15 @@ fetch() {
         say "curl is unavailable; cloud-init must install it before the agent"
         return 1
     fi
+    rm -f "$DEB"
+    # curl 8.14.1 exits 0 when --retry stops on a non-retryable TLS, redirect,
+    # or HTTP failure without writing -o (curl/curl#17554). Clear any stale path
+    # first and require a fresh non-empty regular file after curl returns.
     curl --disable -fsS --location --max-redirs 5 \
         --proto '=http,https' --proto-redir '=https' \
         --connect-timeout 15 --retry 3 --retry-delay 2 --retry-max-time 180 \
-        --max-time 120 -o "$DEB" "$PKG_URL"
+        --max-time 120 -o "$DEB" "$PKG_URL" &&
+        [ ! -L "$DEB" ] && [ -f "$DEB" ] && [ -s "$DEB" ]
 }
 
 fetch || fail "download failed: $PKG_URL"

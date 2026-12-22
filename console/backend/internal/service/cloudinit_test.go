@@ -482,6 +482,10 @@ func (r installerRun) installed() bool {
 type installerTools struct {
 	realCurl            bool
 	withoutCurl         bool
+	curlSkipOutput      bool
+	curlEmptyOutput     bool
+	curlSymlinkOutput   bool
+	staleDownload       []byte
 	caBundle            string
 	missingDependencies string
 	aptExit             string
@@ -529,15 +533,33 @@ func runInstallerWithTools(t *testing.T, userData, systemctlExit, states string,
 
 	payload := filepath.Join(dir, "payload.deb")
 	require.NoError(t, os.WriteFile(payload, testPkgPayload, 0o600))
+	if tools.staleDownload != nil {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "download.deb"), tools.staleDownload, 0o600))
+	}
 	calls := filepath.Join(dir, "calls.log")
 	stubs := writeStubs(t, dir)
 	toolPath := configureInstallerTools(t, stubs, tools)
 
+	skipOutput := ""
+	if tools.curlSkipOutput {
+		skipOutput = "1"
+	}
+	emptyOutput := ""
+	if tools.curlEmptyOutput {
+		emptyOutput = "1"
+	}
+	symlinkOutput := ""
+	if tools.curlSymlinkOutput {
+		symlinkOutput = "1"
+	}
 	cmd := exec.Command("sh", scriptPath)
 	cmd.Env = append(os.Environ(),
 		"PATH="+toolPath,
 		"STUB_LOG="+calls,
 		"STUB_PAYLOAD="+payload,
+		"STUB_CURL_SKIP_OUTPUT="+skipOutput,
+		"STUB_CURL_EMPTY_OUTPUT="+emptyOutput,
+		"STUB_CURL_SYMLINK_OUTPUT="+symlinkOutput,
 		"STUB_SYSTEMCTL_EXIT="+systemctlExit,
 		"STUB_ACTIVE_STATES="+states,
 		"STUB_DEPENDENCIES_MISSING="+tools.missingDependencies,
@@ -606,6 +628,9 @@ for a in "$@"; do
   prev=$a
 done
 [ -n "$dest" ] || exit 2
+if [ "${STUB_CURL_SKIP_OUTPUT:-}" = "1" ]; then exit 0; fi
+if [ "${STUB_CURL_EMPTY_OUTPUT:-}" = "1" ]; then : > "$dest"; exit 0; fi
+if [ "${STUB_CURL_SYMLINK_OUTPUT:-}" = "1" ]; then ln -s "$STUB_PAYLOAD" "$dest"; exit 0; fi
 cp "$STUB_PAYLOAD" "$dest"
 `)
 	// Absolute paths so the real tool is reachable even though the stub
