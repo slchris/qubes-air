@@ -2,8 +2,9 @@ module github.com/slchris/qubes-air/console
 
 go 1.26.10
 
-// Keep the toolchain on the patched Go 1.26 line so govulncheck clears the
-// reachable standard-library advisories even though CI pins go 1.26.10.
+// The go 1.26.12 patch fixes reachable standard-library advisories. Local go
+// commands auto-switch to it when GOTOOLCHAIN is unset; CI pins GO_VERSION to
+// 1.26.12 because actions/setup-go sets GOTOOLCHAIN=local.
 toolchain go1.26.12
 
 require (
