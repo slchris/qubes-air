@@ -82,7 +82,7 @@ Node 版本已统一：原先 `release.yml` 用 22、其余 workflow 用 20 的�
 ```
 qubes-air/
 ├── console/
-│   ├── backend/          Go 1.26.10 + Gin + SQLite + gRPC（35 个包，234 个 .go）
+│   ├── backend/          Go 1.26.10（toolchain 1.26.12）+ Gin + SQLite + gRPC（35 个包，234 个 .go）
 │   │   ├── cmd/          13 个入口：server / qubes-air-agent / qubes-air-mcp / relay-* / pingcheck …
 │   │   ├── internal/     22 个包：agent audit backup config database handler keyring mcp
 │   │   │                 middleware models orchestrator pki provider providerhttp qrexec

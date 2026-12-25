@@ -282,9 +282,10 @@ data disk 未设置时由 provider 落 `defaultDataDiskGB = 10`（`internal/prov
 Go 版本统一走 `env.GO_VERSION: '1.26.12'` 或 `go-version-file: console/backend/go.mod`
 （`dependency.yml:22`、`release.yml:91`）。钉到 1.26.12 是因为 1.26.10 及更早补丁的标准库
 含 GO-2026-6809（crypto/x509 对受损中间证书的处理）、GO-2026-7037 等漏洞，修复都在 1.26.12。
-`actions/setup-go` 设置 `GOTOOLCHAIN=local`，使 `go.mod` 的 `toolchain go1.26.12` 在 CI 不生效，
-因此 build/codeql/dependency/lint/security 五个 workflow 必须显式设为 1.26.12；本地未设置
-`GOTOOLCHAIN` 时 go 命令仍会自动切换到该工具链。
+`actions/setup-go` 设置 `GOTOOLCHAIN=local`，使 `go.mod` 的 `toolchain go1.26.12` 在后续 CI
+步骤中不生效，因此 build/codeql/dependency/lint/security 五个 workflow 必须显式设为 1.26.12；
+`release.yml` 通过 `go-version-file` 读取 `go.mod`，在 runner 未预设 `GOTOOLCHAIN=local` 时会
+解析到该 toolchain。本地未设置 `GOTOOLCHAIN` 时 go 命令仍会自动切换到该工具链。
 
 ## 4. 开放问题（本轮登记，不由本文件擅自"解决"）
 
