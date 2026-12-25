@@ -457,6 +457,8 @@ func (q QubeSpecConfig) Validate() error {
 // stopping a single client from streaming unbounded data into memory.
 const DefaultMaxBodyBytes int64 = 1 << 20
 
+const defaultPprofHost = "127.0.0.1"
+
 type ServerConfig struct {
 	Host string    `yaml:"host"`
 	Port int       `yaml:"port"`
@@ -664,7 +666,7 @@ func DefaultConfig() *Config {
 				CertFile: "",
 				KeyFile:  "",
 			},
-			Pprof: PprofConfig{Host: "127.0.0.1", Port: 6060},
+			Pprof: PprofConfig{Host: defaultPprofHost, Port: 6060},
 		},
 		Database: DatabaseConfig{
 			DSN: "./qubes-air.db",

@@ -37,6 +37,26 @@ func TestPprofDisabledAndNonLoopbackRefused(t *testing.T) {
 	assert.Empty(t, addr)
 }
 
+func TestPprofListenErrorWhenPortBusy(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, occupied.Close())
+	}()
+
+	cfg := config.DefaultConfig()
+	cfg.Server.Pprof = config.PprofConfig{
+		Enabled: true,
+		Host:    "127.0.0.1",
+		Port:    occupied.Addr().(*net.TCPAddr).Port,
+	}
+	srv, addr, err := startPprofServer(cfg)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pprof listen")
+	assert.Nil(t, srv)
+	assert.Empty(t, addr)
+}
+
 func TestPprofServesSeparateListenerAndStopsOnShutdown(t *testing.T) {
 	srv, addr, err := startPprofServer(pprofTestConfig(t))
 	require.NoError(t, err)
@@ -54,7 +74,10 @@ func TestPprofServesSeparateListenerAndStopsOnShutdown(t *testing.T) {
 	}
 
 	shutdownPprof(srv)
-	_, err = client.Get("http://" + addr + "/debug/pprof/")
+	resp, err := client.Get("http://" + addr + "/debug/pprof/")
 	require.Error(t, err, "listener must stop on shutdown")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	shutdownPprof(nil)
 }

@@ -38,7 +38,8 @@ func startPprofServer(cfg *config.Config) (*http.Server, string, error) {
 	runtime.SetMutexProfileFraction(1)
 
 	srv := newPprofServer(cfg)
-	ln, err := net.Listen("tcp", srv.Addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", srv.Addr)
 	if err != nil {
 		return nil, "", fmt.Errorf("pprof listen %s: %w", srv.Addr, err)
 	}
