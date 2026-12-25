@@ -34,7 +34,8 @@ func DefaultConfig() *Config {
 
 // DB wraps the SQL database connection.
 type DB struct {
-	db *sql.DB
+	db      *sql.DB
+	metrics *queryMetrics
 
 	// probeMu serializes health probes. A probe proves a write reached the file
 	// by writing a marker and reading it back, which only means anything if no
@@ -45,11 +46,8 @@ type DB struct {
 // New creates a new database connection.
 func New(cfg *Config) (*DB, error) {
 	dsn := buildDSN(cfg.DSN)
-
-	db, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
-	}
+	metrics := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, metrics)
 
 	configurePool(db, cfg)
 
@@ -64,7 +62,7 @@ func New(cfg *Config) (*DB, error) {
 		return nil, fmt.Errorf("enable database WAL: %w", err)
 	}
 
-	wrapper := &DB{db: db}
+	wrapper := &DB{db: db, metrics: metrics}
 
 	if err := wrapper.migrate(); err != nil {
 		_ = db.Close()

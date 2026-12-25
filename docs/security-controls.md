@@ -263,6 +263,15 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
 - 认证与授权：走完整的 `/api/v1` 链。未认证返回 401；read-only 与 control scope 都可读；
   这些接口汇总所有 zone，zone token 一律 403，不提供按 zone 过滤的视图。
 - 请求体与限流：只有 GET，沿用链上的请求体上限（UD-1b）与每客户端限流（UD-1）。
+- SQLite 查询指标：`internal/database/query_metrics.go` 通过 `database/sql` driver 包装记录每条
+  语句的归一化形状（字符串、数字字面量与注释替换为占位符，不保存参数值）、耗时、返回/影响行数
+  与错误，并按总耗时给出前 10 条的调用数、行数、平均与 p50/p95 耗时。采集窗口为进程生命周期内
+  每个形状最近 1024 个样本、最多 512 个不同形状（超出归入 `OTHER`）；`SQLITE_BUSY` 错误与
+  `SQLITE_BUSY`/`SQLITE_LOCKED` 锁等待事件分别计数。指标只在进程内，经 `DB.QueryMetrics()`
+  读取，不写库、不进审计、不经 API 暴露。代表数据集与并发写入的验收在
+  `internal/database/query_metrics_test.go`：100 zones、1000 qubes、4000 jobs、1000 audit
+  events，4 路并发写 job 与 4 路并发读同时运行，并对前 10 条中的 SELECT 执行
+  `EXPLAIN QUERY PLAN`。
 - 超时：`/monitoring/qubes` 整次读取 10 秒、单个 Qube 5 秒，最多 8 路并发。到点没读到的 Qube
   标 `provider_metrics_timeout`，其余结果照常返回。收集方不等待忽略 context 的 provider 调用，
   所以响应落在 15 秒写超时之内（[UD-25](runtime-defaults.md)）。
