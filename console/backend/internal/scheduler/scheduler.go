@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -118,7 +117,8 @@ func (s *Scheduler) Select(_ context.Context, nodes []NodeCapacity, req Requirem
 	needBytes := int64(req.MemoryMB) * 1024 * 1024
 
 	considered := make([]Candidate, 0, len(nodes))
-	eligible := make([]NodeCapacity, 0, len(nodes))
+	var best NodeCapacity
+	eligibleCount := 0
 
 	for _, n := range nodes {
 		c := Candidate{Node: n.Name, FreeMemBytes: n.FreeMemBytes()}
@@ -138,34 +138,37 @@ func (s *Scheduler) Select(_ context.Context, nodes []NodeCapacity, req Requirem
 			} else {
 				c.Eligible = true
 				c.Reason = fmt.Sprintf("%s free", humanBytes(n.FreeMemBytes()))
-				eligible = append(eligible, n)
+				eligibleCount++
+				if eligibleCount == 1 || preferNode(n, best) {
+					best = n
+				}
 			}
 		}
 		considered = append(considered, c)
 	}
 
-	if len(eligible) == 0 {
+	if eligibleCount == 0 {
 		return &Placement{Considered: considered}, placementFailure(nodes, considered, req)
 	}
 
-	// Most free memory wins. Ties break on name so the choice is deterministic —
-	// a scheduler that picks differently on identical input is impossible to
-	// reason about after the fact.
-	sort.Slice(eligible, func(a, b int) bool {
-		if eligible[a].FreeMemBytes() != eligible[b].FreeMemBytes() {
-			return eligible[a].FreeMemBytes() > eligible[b].FreeMemBytes()
-		}
-		return eligible[a].Name < eligible[b].Name
-	})
-
-	best := eligible[0]
 	return &Placement{
 		Node: best.Name,
 		Reason: fmt.Sprintf("most free memory: %s of %s (%d of %d candidates eligible)",
 			humanBytes(best.FreeMemBytes()), humanBytes(best.MemTotalBytes),
-			len(eligible), len(considered)),
+			eligibleCount, len(considered)),
 		Considered: considered,
 	}, nil
+}
+
+// preferNode orders candidates by most free memory, breaking ties on name so
+// identical input always yields the same placement.
+func preferNode(candidate, current NodeCapacity) bool {
+	candidateFree := candidate.FreeMemBytes()
+	currentFree := current.FreeMemBytes()
+	if candidateFree != currentFree {
+		return candidateFree > currentFree
+	}
+	return candidate.Name < current.Name
 }
 
 func placementFailure(nodes []NodeCapacity, considered []Candidate, req Requirements) error {
