@@ -1566,6 +1566,12 @@ func runServer(cfg *config.Config, handler http.Handler) {
 		IdleTimeout:  60 * time.Second,
 	}
 
+	pprofServer, _, err := startPprofServer(cfg)
+	if err != nil {
+		// Profiling is diagnostic: a busy port must not take down the console.
+		log.Printf("Profiling disabled: %v", err)
+	}
+
 	go func() {
 		if cfg.IsTLSEnabled() {
 			log.Printf("Server listening on https://%s", cfg.Address())
@@ -1588,6 +1594,8 @@ func runServer(cfg *config.Config, handler http.Handler) {
 	<-quit
 
 	log.Println("Shutting down server...")
+
+	shutdownPprof(pprofServer)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -489,6 +489,16 @@ type ServerConfig struct {
 	// without configuration — the frontend calls the relative path /api/v1, so
 	// there is no base URL to set and no CORS origin to allow.
 	WebRoot string `yaml:"web_root"`
+
+	// Pprof is disabled by default; profiles can contain process memory.
+	Pprof PprofConfig `yaml:"pprof"`
+}
+
+// PprofConfig configures the optional unauthenticated pprof listener.
+type PprofConfig struct {
+	Enabled bool   `yaml:"enabled"` // env: QUBES_AIR_PPROF_ENABLED
+	Host    string `yaml:"host"`    // env: QUBES_AIR_PPROF_HOST (loopback only, default 127.0.0.1)
+	Port    int    `yaml:"port"`    // env: QUBES_AIR_PPROF_PORT (default 6060)
 }
 
 // TLSConfig holds TLS/HTTPS configuration.
@@ -654,6 +664,7 @@ func DefaultConfig() *Config {
 				CertFile: "",
 				KeyFile:  "",
 			},
+			Pprof: PprofConfig{Host: "127.0.0.1", Port: 6060},
 		},
 		Database: DatabaseConfig{
 			DSN: "./qubes-air.db",
@@ -770,6 +781,7 @@ func (c *Config) loadFromFile(path string) error {
 func (c *Config) loadFromEnv() {
 	c.loadServerEnv()
 	c.loadServerRequestLimitsEnv()
+	c.loadPprofEnv()
 	c.loadStorageEnv()
 	c.loadSecurityEnv()
 	c.loadOrchestratorEnv()
@@ -834,6 +846,20 @@ func (c *Config) loadServerRequestLimitsEnv() {
 	if v := os.Getenv("QUBES_AIR_RATE_LIMIT_BURST"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			c.Server.RateLimitBurst = n
+		}
+	}
+}
+
+func (c *Config) loadPprofEnv() {
+	if v := os.Getenv("QUBES_AIR_PPROF_ENABLED"); v != "" {
+		c.Server.Pprof.Enabled = strings.ToLower(v) == "true"
+	}
+	if v := os.Getenv("QUBES_AIR_PPROF_HOST"); v != "" {
+		c.Server.Pprof.Host = v
+	}
+	if v := os.Getenv("QUBES_AIR_PPROF_PORT"); v != "" {
+		if p, err := strconv.Atoi(v); err == nil {
+			c.Server.Pprof.Port = p
 		}
 	}
 }
@@ -1092,6 +1118,9 @@ func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid port: %d", c.Server.Port)
 	}
+	if err := c.Server.Pprof.Validate(); err != nil {
+		return err
+	}
 
 	if err := c.validateAuth(); err != nil {
 		return err
@@ -1137,6 +1166,21 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	return nil
+}
+
+func (p PprofConfig) Validate() error {
+	if !p.Enabled {
+		return nil
+	}
+	if p.Port < 1 || p.Port > 65535 {
+		return fmt.Errorf("invalid pprof port: %d", p.Port)
+	}
+	if p.Host != "localhost" {
+		if ip := net.ParseIP(p.Host); ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("server.pprof.host must be a loopback address, got %q", p.Host)
+		}
+	}
 	return nil
 }
 
@@ -1409,6 +1453,13 @@ func validateAgentPackage(url, sha string) error {
 // Address returns the server listen address.
 func (c *Config) Address() string {
 	return fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)
+}
+
+func (c *Config) PprofAddress() string {
+	if !c.Server.Pprof.Enabled {
+		return ""
+	}
+	return net.JoinHostPort(c.Server.Pprof.Host, strconv.Itoa(c.Server.Pprof.Port))
 }
 
 // IsTLSEnabled returns whether TLS is enabled.

@@ -721,3 +721,9 @@ PNG。实现：`internal/desktopaccess`（状态机）、`internal/handler/deskt
 互通验证范围见 [Xpra 阶段记录](reviews/2026-10-24-xpra-session.md)。默认禁用的桌面 unit 现共管
 Xpra、认证文件与 broker；服务端关闭 mmap/文件传输/剪贴板/任意命令，拒绝控制请求。
 固定依赖与失败停止边界见 [会话策略记录](reviews/2026-10-24-desktop-session-policy.md)。
+
+## Console 性能剖析端口（pprof）
+
+Console 可选地在**独立、仅 loopback** 的监听上暴露 Go `net/http/pprof`，默认关闭；开启后默认 `127.0.0.1:6060`，与主 API/UI 分离，也不注册到 `http.DefaultServeMux`。
+
+配置为 `server.pprof.enabled`（env `QUBES_AIR_PPROF_ENABLED`）、`host`（`QUBES_AIR_PPROF_HOST`，默认 `127.0.0.1`，只接受 loopback 或 `localhost`）与 `port`（`QUBES_AIR_PPROF_PORT`，默认 `6060`，1-65535）。启动校验拒绝空 host、`0.0.0.0`、`::`、非 loopback 地址与越界端口；关闭时不校验也不监听。pprof 无认证，heap/profile 可能含进程内存敏感数据：只通过本机或 SSH 端口转发临时访问，结束后关闭，不得绑定对外地址或经反代暴露。开启时才启用 block/mutex 采样率，随主服务关闭（等待上限 5 秒）；端口占用只记录日志，不阻塞控制面启动。端点：`/debug/pprof/`、`cmdline`、`profile`、`symbol`、`trace` 及各命名 profile。

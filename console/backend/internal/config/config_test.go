@@ -827,3 +827,55 @@ func TestConfig_ProvisionWaitGarbageKeepsDefault(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 240, cfg.Orchestrator.ProvisionWaitSeconds)
 }
+
+func TestConfig_PprofDefaultsAndAddress(t *testing.T) {
+	cfg := DefaultConfig()
+	assert.False(t, cfg.Server.Pprof.Enabled)
+	assert.Equal(t, "127.0.0.1", cfg.Server.Pprof.Host)
+	assert.Equal(t, 6060, cfg.Server.Pprof.Port)
+	assert.Empty(t, cfg.PprofAddress())
+
+	cfg.Server.Pprof.Enabled = true
+	assert.Equal(t, "127.0.0.1:6060", cfg.PprofAddress())
+	cfg.Server.Pprof.Host = "::1"
+	assert.Equal(t, "[::1]:6060", cfg.PprofAddress())
+}
+
+func TestConfig_LoadPprofFromEnv(t *testing.T) {
+	t.Setenv("QUBES_AIR_PPROF_ENABLED", "true")
+	t.Setenv("QUBES_AIR_PPROF_HOST", "localhost")
+	t.Setenv("QUBES_AIR_PPROF_PORT", "7070")
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, PprofConfig{Enabled: true, Host: "localhost", Port: 7070}, cfg.Server.Pprof)
+
+	t.Setenv("QUBES_AIR_PPROF_PORT", "garbage")
+	cfg, err = Load("")
+	require.NoError(t, err)
+	assert.Equal(t, 6060, cfg.Server.Pprof.Port, "unparseable port keeps default")
+}
+
+func TestConfig_ValidatePprofBind(t *testing.T) {
+	bad := []PprofConfig{
+		{Enabled: true, Host: "0.0.0.0", Port: 6060},
+		{Enabled: true, Host: "::", Port: 6060},
+		{Enabled: true, Host: "", Port: 6060},
+		{Enabled: true, Host: "192.0.2.10", Port: 6060},
+		{Enabled: true, Host: "127.0.0.1", Port: 0},
+		{Enabled: true, Host: "127.0.0.1", Port: 70000},
+	}
+	for _, p := range bad {
+		cfg := DefaultConfig()
+		cfg.Server.Pprof = p
+		require.Error(t, cfg.Validate(), "%+v", p)
+	}
+	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+		cfg := DefaultConfig()
+		cfg.Server.Pprof = PprofConfig{Enabled: true, Host: host, Port: 6060}
+		require.NoError(t, cfg.Validate(), host)
+	}
+	// Disabled profiling must not constrain startup.
+	cfg := DefaultConfig()
+	cfg.Server.Pprof = PprofConfig{Host: "0.0.0.0", Port: 0}
+	require.NoError(t, cfg.Validate())
+}
