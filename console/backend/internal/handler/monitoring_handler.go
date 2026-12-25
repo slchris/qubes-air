@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/slchris/qubes-air/console/internal/database"
 	"github.com/slchris/qubes-air/console/internal/middleware"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/repository"
@@ -44,6 +45,10 @@ type monitoringAlertEventLister interface {
 	List(context.Context, int, int) ([]repository.MonitoringAlertEvent, int, error)
 }
 
+type databaseQueryMetrics interface {
+	QueryMetrics() database.QueryMetricsSnapshot
+}
+
 const monitoringPageSize = 200
 
 // MonitoringHandler handles monitoring-related HTTP requests.
@@ -57,6 +62,7 @@ type MonitoringHandler struct {
 	qubeLister       monitoringQubeLister
 	acknowledgements monitoringAlertAcknowledgements
 	alertEvents      monitoringAlertEventLister
+	queryMetrics     databaseQueryMetrics
 	logf             func(format string, args ...any)
 }
 
@@ -86,6 +92,12 @@ func (h *MonitoringHandler) WithAlertEvents(store monitoringAlertEventLister) *M
 	return h
 }
 
+// WithQueryMetrics enables the read-only SQLite query metrics endpoint.
+func (h *MonitoringHandler) WithQueryMetrics(metrics databaseQueryMetrics) *MonitoringHandler {
+	h.queryMetrics = metrics
+	return h
+}
+
 // RegisterRoutes registers monitoring routes.
 func (h *MonitoringHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	monitoring := rg.Group("/monitoring")
@@ -94,6 +106,8 @@ func (h *MonitoringHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	monitoring.GET("/qubes", h.GetQubeMetrics)
 	monitoring.GET("/alerts", h.GetAlerts)
 	monitoring.GET("/alerts/history", h.GetAlertHistory)
+	monitoring.GET("/database", h.GetDatabaseMetrics)
+	monitoring.GET("/queries", h.GetDatabaseMetrics)
 	monitoring.POST("/alerts/:id/acknowledge", h.AcknowledgeAlert)
 }
 
@@ -177,6 +191,19 @@ func (h *MonitoringHandler) GetQubeMetrics(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+// GetDatabaseMetrics returns the top SQLite statement shapes by cumulative time.
+func (h *MonitoringHandler) GetDatabaseMetrics(c *gin.Context) {
+	if h.queryMetrics == nil {
+		c.JSON(http.StatusNotImplemented, ErrorResponse{
+			Error:   http.StatusText(http.StatusNotImplemented),
+			Message: "database query metrics are not configured",
+			Code:    http.StatusNotImplemented,
+		})
+		return
+	}
+	c.JSON(http.StatusOK, h.queryMetrics.QueryMetrics())
 }
 
 // GetAlerts returns all active alerts derived from persisted health state.

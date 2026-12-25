@@ -110,6 +110,141 @@ func TestQueryMetricsDriverRecordsShapeRowsAndErrors(t *testing.T) {
 	assert.Equal(t, 1, failed.Errors)
 }
 
+func TestQueryMetricsKeepsCumulativeTotalsWithRecentPercentiles(t *testing.T) {
+	m := newQueryMetrics()
+	stmt := `SELECT * FROM jobs WHERE id = ?`
+	for i := 0; i < queryMetricsPerStatement; i++ {
+		m.observe(stmt, 100*time.Millisecond, 2, nil)
+	}
+	for i := 0; i < queryMetricsPerStatement; i++ {
+		m.observe(stmt, time.Millisecond, 1, nil)
+	}
+	m.observe(stmt, time.Millisecond, 0, errors.New("boom"))
+
+	snap := m.snapshot()
+	require.Len(t, snap.Top, 1)
+	stat := snap.Top[0]
+	assert.Equal(t, 2*queryMetricsPerStatement+1, stat.Calls)
+	assert.Equal(t, 1, stat.Errors)
+	assert.Equal(t, int64(3*queryMetricsPerStatement), stat.Rows)
+	wantTotal := float64(queryMetricsPerStatement)*100 + float64(queryMetricsPerStatement) + 1
+	assert.InDelta(t, wantTotal, stat.TotalMS, 0.01)
+	assert.InDelta(t, wantTotal/float64(stat.Calls), stat.MeanMS, 0.001)
+	assert.InDelta(t, 1, stat.P50MS, 0.001, "percentiles come from the recent sample window")
+	assert.InDelta(t, 1, stat.P95MS, 0.001, "percentiles come from the recent sample window")
+}
+
+func TestQueryMetricsRecordsSuccessfulWriteAfterLockWait(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "wait.db")
+	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=5000"
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE waits (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+
+	other, err := sql.Open("sqlite3", dsn)
+	require.NoError(t, err)
+	defer other.Close()
+	tx, err := other.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO waits (value) VALUES ('held')`)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.ExecContext(ctx, `INSERT INTO waits (value) VALUES ('after wait')`)
+		done <- err
+	}()
+	time.Sleep(150 * time.Millisecond)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, <-done)
+
+	snap := m.snapshot()
+	assert.Zero(t, snap.BusyErrors, "the successful retried write must not be an error")
+	assert.GreaterOrEqual(t, snap.LockWaitEvents, int64(1))
+	var inserted *QueryStat
+	for i := range snap.Top {
+		if strings.HasPrefix(snap.Top[i].Statement, "INSERT INTO waits") {
+			inserted = &snap.Top[i]
+		}
+	}
+	require.NotNil(t, inserted)
+	assert.Equal(t, 1, inserted.Calls)
+	assert.Equal(t, int64(1), inserted.Rows)
+	assert.GreaterOrEqual(t, inserted.TotalMS, 100.0)
+}
+
+func TestQueryMetricsRecordsSuccessfulReturningWriteAfterLockWait(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "wait-returning.db")
+	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=5000"
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE waits (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+
+	other, err := sql.Open("sqlite3", dsn)
+	require.NoError(t, err)
+	defer other.Close()
+	tx, err := other.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO waits (value) VALUES ('held')`)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		var id int
+		done <- db.QueryRowContext(ctx, `INSERT INTO waits (value) VALUES ('after wait') RETURNING id`).Scan(&id)
+	}()
+	time.Sleep(150 * time.Millisecond)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, <-done)
+
+	snap := m.snapshot()
+	assert.Zero(t, snap.BusyErrors)
+	assert.GreaterOrEqual(t, snap.LockWaitEvents, int64(1))
+}
+
+func TestQueryMetricsTransactionsCommitAndRollback(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "tx.db")
+	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=5000"
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE tx_rows (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO tx_rows (value) VALUES ('committed')`)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	rolled, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = rolled.ExecContext(ctx, `INSERT INTO tx_rows (value) VALUES ('rolled back')`)
+	require.NoError(t, err)
+	require.NoError(t, rolled.Rollback())
+
+	var count int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tx_rows`).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestStripBusyTimeout(t *testing.T) {
+	dsn, timeout := stripBusyTimeout("file:/tmp/x.db?_foreign_keys=on&_busy_timeout=250")
+	assert.Equal(t, "file:/tmp/x.db?_foreign_keys=on&_busy_timeout=0", dsn)
+	assert.Equal(t, 250*time.Millisecond, timeout)
+
+	dsn, timeout = stripBusyTimeout("/tmp/x.db")
+	assert.Equal(t, "/tmp/x.db?_busy_timeout=0", dsn)
+	assert.Equal(t, defaultBusyTimeout, timeout)
+}
+
 func TestQueryMetricsRecordsBusyAndLockWait(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "busy.db")
 	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=0"

@@ -257,18 +257,22 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
 
 ## 监控读取接口
 
-`GET /api/v1/monitoring`、`/monitoring/metrics`、`/monitoring/qubes` 与 `/monitoring/alerts` 只读，
-代码在 `internal/handler/monitoring_handler.go`，接线在 `cmd/server/monitoring.go`。
+`GET /api/v1/monitoring`、`/monitoring/metrics`、`/monitoring/qubes`、`/monitoring/alerts` 与
+`/monitoring/database`（别名 `/monitoring/queries`）只读，代码在
+`internal/handler/monitoring_handler.go`，接线在 `cmd/server/monitoring.go`。
 
 - 认证与授权：走完整的 `/api/v1` 链。未认证返回 401；read-only 与 control scope 都可读；
   这些接口汇总所有 zone，zone token 一律 403，不提供按 zone 过滤的视图。
 - 请求体与限流：只有 GET，沿用链上的请求体上限（UD-1b）与每客户端限流（UD-1）。
 - SQLite 查询指标：`internal/database/query_metrics.go` 通过 `database/sql` driver 包装记录每条
   语句的归一化形状（字符串、数字字面量与注释替换为占位符，不保存参数值）、耗时、返回/影响行数
-  与错误，并按总耗时给出前 10 条的调用数、行数、平均与 p50/p95 耗时。采集窗口为进程生命周期内
-  每个形状最近 1024 个样本、最多 512 个不同形状（超出归入 `OTHER`）；`SQLITE_BUSY` 错误与
-  `SQLITE_BUSY`/`SQLITE_LOCKED` 锁等待事件分别计数。指标只在进程内，经 `DB.QueryMetrics()`
-  读取，不写库、不进审计、不经 API 暴露。代表数据集与并发写入的验收在
+  与错误；调用数、总耗时、行数与错误数是进程启动以来的累计值，按累计总耗时排序，p50/p95 只取
+  每个形状最近 1024 个样本（窗口外的历史样本不影响百分位）。最多 512 个不同形状（超出归入
+  `OTHER`）。driver 内置 busy timeout 由包装层按原配置重试，所以最终返回的 `SQLITE_BUSY` 错误与
+  等待锁后成功的写入、事务 `BEGIN`/`COMMIT` 都计入 `lock_wait_events`，`busy_errors` 只统计失败
+  的 `SQLITE_BUSY`。前 10 条经 `GET /api/v1/monitoring/database` 只读返回，沿用上述 fleet-only
+  认证授权；响应只含归一化语句形状和计数，不含参数值，不写库、不进审计。指标只在进程内，经
+  `DB.QueryMetrics()` 读取。代表数据集与并发写入的验收在
   `internal/database/query_metrics_test.go`：100 zones、1000 qubes、4000 jobs、1000 audit
   events，4 路并发写 job 与 4 路并发读同时运行，并对前 10 条中的 SELECT 执行
   `EXPLAIN QUERY PLAN`。

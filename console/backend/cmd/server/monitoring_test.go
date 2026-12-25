@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/slchris/qubes-air/console/internal/config"
+	"github.com/slchris/qubes-air/console/internal/database"
 	"github.com/slchris/qubes-air/console/internal/handler"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/repository"
@@ -28,11 +29,17 @@ func (emptyFleet) List(context.Context, repository.QubeListOptions) ([]*models.Q
 	return nil, nil
 }
 
+type staticQueryMetrics struct{ snap database.QueryMetricsSnapshot }
+
+func (s staticQueryMetrics) QueryMetrics() database.QueryMetricsSnapshot { return s.snap }
+
 var monitoringReadPaths = []string{
 	"/api/v1/monitoring",
 	"/api/v1/monitoring/metrics",
 	"/api/v1/monitoring/qubes",
 	"/api/v1/monitoring/alerts",
+	"/api/v1/monitoring/database",
+	"/api/v1/monitoring/queries",
 }
 
 // TestMonitoringRoutesAreFleetOnlyReads runs the monitoring routes behind the
@@ -42,7 +49,8 @@ var monitoringReadPaths = []string{
 // may read. Reads are not audit events.
 func TestMonitoringRoutesAreFleetOnlyReads(t *testing.T) {
 	r, buf, _ := auditedAPIWith(t, nil, handler.NewMonitoringHandler(systemmetrics.NewHostSampler(),
-		service.NewRuntimeMetricsCollector(emptyFleet{}, nil, nil, nil)).RegisterRoutes)
+		service.NewRuntimeMetricsCollector(emptyFleet{}, nil, nil, nil)).
+		WithQueryMetrics(staticQueryMetrics{}).RegisterRoutes)
 
 	for _, path := range monitoringReadPaths {
 		t.Run(path, func(t *testing.T) {
@@ -90,4 +98,11 @@ func TestMonitoringIsWiredToTheHostSamplerAndProviders(t *testing.T) {
 	code, body = get("/api/v1/monitoring/qubes")
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, []any{}, body["items"], "an empty fleet is an empty list, not an error or null")
+
+	code, body = get("/api/v1/monitoring/database")
+	require.Equal(t, http.StatusOK, code)
+	top, ok := body["top"].([]any)
+	require.True(t, ok, "query metrics are wired to the live database: %v", body)
+	require.NotEmpty(t, top)
+	assert.LessOrEqual(t, len(top), 10)
 }
