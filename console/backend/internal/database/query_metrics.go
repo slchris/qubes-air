@@ -284,7 +284,7 @@ func isRetryableLockError(err error) bool {
 	if !errors.As(err, &se) {
 		return false
 	}
-	return se.Code == sqlite3.ErrBusy || se.Code == sqlite3.ErrLocked
+	return se.Code == sqlite3.ErrBusy && se.ExtendedCode != sqlite3.ErrBusySnapshot
 }
 
 type busyBackoff struct {

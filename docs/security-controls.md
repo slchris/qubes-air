@@ -268,9 +268,12 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
   语句的归一化形状（字符串、数字字面量与注释替换为占位符，不保存参数值）、耗时、返回/影响行数
   与错误；调用数、总耗时、行数与错误数是进程启动以来的累计值，按累计总耗时排序，p50/p95 只取
   每个形状最近 1024 个样本（窗口外的历史样本不影响百分位）。最多 512 个不同形状（超出归入
-  `OTHER`）。driver 内置 busy timeout 由包装层按原配置重试，所以最终返回的 `SQLITE_BUSY` 错误与
-  等待锁后成功的写入、事务 `BEGIN`/`COMMIT` 都计入 `lock_wait_events`，`busy_errors` 只统计失败
-  的 `SQLITE_BUSY`。前 10 条经 `GET /api/v1/monitoring/database` 只读返回，沿用上述 fleet-only
+  `OTHER`）。driver 内置 busy timeout 由包装层按原配置重试，但只重试 `busy_timeout` 本身能等到
+  的那种锁：`Code` 为 `SQLITE_BUSY` 且 `ExtendedCode` 不是 `SQLITE_BUSY_SNAPSHOT`；
+  `SQLITE_BUSY_SNAPSHOT`（事务先读过、期间另有写入提交，重试不会成功）与 `SQLITE_LOCKED` 不重试，
+  立即返回。最终返回的 `SQLITE_BUSY` 错误与等待锁后成功的写入、事务 `BEGIN`/`COMMIT` 都计入
+  `lock_wait_events`，`busy_errors` 只统计失败的 `SQLITE_BUSY`。前 10 条经
+  `GET /api/v1/monitoring/database` 只读返回，沿用上述 fleet-only
   认证授权；响应只含归一化语句形状和计数，不含参数值，不写库、不进审计。指标只在进程内，经
   `DB.QueryMetrics()` 读取。代表数据集与并发写入的验收在
   `internal/database/query_metrics_test.go`：100 zones、1000 qubes、4000 jobs、1000 audit
