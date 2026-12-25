@@ -69,7 +69,7 @@ func (h *InfraHandler) Get(c *gin.Context) {
 func (h *InfraHandler) Create(c *gin.Context) {
 	var req models.InfraCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 
@@ -88,7 +88,7 @@ func (h *InfraHandler) Update(c *gin.Context) {
 
 	var req models.InfraUpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 

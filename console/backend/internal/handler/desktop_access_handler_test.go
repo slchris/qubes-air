@@ -609,6 +609,24 @@ func TestDesktopAccessAcceptsOnlyStrictSmallBodies(t *testing.T) {
 	assert.Empty(t, f.store.OperatorQueue())
 }
 
+func TestDesktopAccessRejectsChunkedOversizedBody(t *testing.T) {
+	f := newDesktopFixture(t, desktopTokens, &fakeFrames{})
+	oversized := `{"operation":"frame","pad":"` + strings.Repeat("x", desktopAccessBodyLimit) + `"}`
+	for _, path := range []string{"desktop-access", "desktop-frame"} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/qubes/qube-1/"+path, strings.NewReader(oversized))
+			req.RemoteAddr = "127.0.0.1:40000"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+mcpToken)
+			req.ContentLength = -1
+			req.TransferEncoding = []string{"chunked"}
+			rec := httptest.NewRecorder()
+			f.router.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+		})
+	}
+}
+
 func TestDesktopAccessRequiresARunningHealthyQube(t *testing.T) {
 	f := newDesktopFixture(t, desktopTokens, &fakeFrames{})
 	f.qubes.set("qube-1", func(q *models.Qube) { q.AgentHealth = models.AgentHealthUnreachable })
