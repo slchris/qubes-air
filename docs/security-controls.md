@@ -257,8 +257,9 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
 
 ## 监控读取接口
 
-`GET /api/v1/monitoring`、`/monitoring/metrics`、`/monitoring/qubes` 与 `/monitoring/alerts` 只读，
-代码在 `internal/handler/monitoring_handler.go`，接线在 `cmd/server/monitoring.go`。
+`GET /api/v1/monitoring`、`/monitoring/metrics`、`/monitoring/qubes`、`/monitoring/alerts` 与
+`/monitoring/database`（别名 `/monitoring/queries`）只读，代码在
+`internal/handler/monitoring_handler.go`，接线在 `cmd/server/monitoring.go`。
 
 - 认证与授权：走完整的 `/api/v1` 链。未认证返回 401；read-only 与 control scope 都可读；
   这些接口汇总所有 zone，zone token 一律 403，不提供按 zone 过滤的视图。
@@ -266,6 +267,21 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
 - 超时：`/monitoring/qubes` 整次读取 10 秒、单个 Qube 5 秒，最多 8 路并发。到点没读到的 Qube
   标 `provider_metrics_timeout`，其余结果照常返回。收集方不等待忽略 context 的 provider 调用，
   所以响应落在 15 秒写超时之内（[UD-25](runtime-defaults.md)）。
+- SQLite 查询指标：`internal/database/query_metrics.go` 通过 `database/sql` driver 包装记录每条
+  语句的归一化形状（字符串、数字字面量与注释替换为占位符，不保存参数值）、耗时、返回/影响行数
+  与错误；调用数、总耗时、行数与错误数是进程启动以来的累计值，按累计总耗时排序，p50/p95 只取
+  每个形状最近 1024 个样本（窗口外的历史样本不影响百分位）。最多 512 个不同形状（超出归入
+  `OTHER`）。driver 内置 busy timeout 由包装层按原配置重试，但只重试 `busy_timeout` 本身能等到
+  的那种锁：`Code` 为 `SQLITE_BUSY` 且 `ExtendedCode` 不是 `SQLITE_BUSY_SNAPSHOT`；
+  `SQLITE_BUSY_SNAPSHOT`（事务先读过、期间另有写入提交，重试不会成功）与 `SQLITE_LOCKED` 不重试，
+  立即返回。最终返回的 `SQLITE_BUSY` 错误与等待锁后成功的写入、事务 `BEGIN`/`COMMIT` 都计入
+  `lock_wait_events`，`busy_errors` 只统计失败的 `SQLITE_BUSY`。前 10 条经
+  `GET /api/v1/monitoring/database` 只读返回，沿用上述 fleet-only
+  认证授权；响应只含归一化语句形状和计数，不含参数值，不写库、不进审计。指标只在进程内，经
+  `DB.QueryMetrics()` 读取。代表数据集与并发写入的验收在
+  `internal/database/query_metrics_test.go`：100 zones、1000 qubes、4000 jobs、1000 audit
+  events，4 路并发写 job 与 4 路并发读同时运行，并对前 10 条中的 SELECT 执行
+  `EXPLAIN QUERY PLAN`。
 - 审计：读请求不进审计，与其他 GET 一致。单个 Qube 读取失败时，服务端日志记录 Qube 名称、ID、
   原因码和错误；整次失败时记录错误原文。provider 不支持该能力是预期状态，不记日志。VM 被备份等
   provider 任务锁定（`provider_busy`）通常是暂时的，每个 Qube 每 10 分钟最多记一行，锁一直不释放时

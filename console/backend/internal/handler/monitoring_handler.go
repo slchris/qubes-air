@@ -51,6 +51,7 @@ const monitoringPageSize = 200
 // Every /monitoring route aggregates across zones, so a zone-restricted
 // credential is refused before it gets here (middleware.RequireZones).
 type MonitoringHandler struct {
+	queryMetrics     databaseQueryMetrics
 	host             hostMetricsSampler
 	qubes            qubeMetricsCollector
 	zones            monitoringZoneLister
@@ -94,6 +95,8 @@ func (h *MonitoringHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	monitoring.GET("/qubes", h.GetQubeMetrics)
 	monitoring.GET("/alerts", h.GetAlerts)
 	monitoring.GET("/alerts/history", h.GetAlertHistory)
+	monitoring.GET("/database", h.GetDatabaseMetrics)
+	monitoring.GET("/queries", h.GetDatabaseMetrics)
 	monitoring.POST("/alerts/:id/acknowledge", h.AcknowledgeAlert)
 }
 
