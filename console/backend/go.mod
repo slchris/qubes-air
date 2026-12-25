@@ -2,6 +2,10 @@ module github.com/slchris/qubes-air/console
 
 go 1.26.10
 
+// Keep the toolchain on the patched Go 1.26 line so govulncheck clears the
+// reachable standard-library advisories even though CI pins go 1.26.10.
+toolchain go1.26.12
+
 require (
 	github.com/gin-gonic/gin v1.9.1
 	github.com/google/uuid v1.6.0
@@ -10,7 +14,7 @@ require (
 	// GO-2026-5932 flags this whole module because x/crypto/openpgp is
 	// unmaintained and has no fixed version. This module imports ssh and
 	// scrypt only, and govulncheck does not treat the advisory as reachable.
-	golang.org/x/crypto v0.57.0
+	golang.org/x/crypto v0.60.0
 	// Pinned to the dev pseudo-version because it is the only release that fixes
 	// GO-2026-6443 (server panic via missing authority/Host headers), which is
 	// reachable from internal/transport/grpc/server.go Serve. Move to the tagged
@@ -41,10 +45,10 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.2.11 // indirect
 	golang.org/x/arch v0.3.0 // indirect
-	// v0.60.0 is the fix line for CVE-2026-78669 and the other x/net
-	// advisories reported against v0.58.0.
-	golang.org/x/net v0.60.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
+	// v0.64.0 is the fix line for CVE-2026-78669 and the other x/net
+	// advisories reported against v0.60.0.
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1 // indirect
 )
