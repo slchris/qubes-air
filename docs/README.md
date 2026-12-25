@@ -44,6 +44,7 @@
 | [升级与回滚](upgrade-rollback.md) | 四个制品的钉法、协议/schema 兼容矩阵、升级顺序与回滚手段 |
 | [灾难恢复](disaster-recovery.md) | 故障域、加密备份/恢复、调度与留存、schema 版本与 CA 重建 |
 | [运行期默认值与数据库结构](runtime-defaults.md) | 限流/超时/退避等默认值与 SQLite 表清单，逐条给 `文件:行号` |
+| [负载测试](load-testing.md) | staging 只读请求混合、预定义阈值、拐点判据、生成端自检与生产授权边界 |
 
 Qubes Salt 配置位于
 [qubes-salt-config](https://github.com/slchris/qubes-salt-config)，不在本仓库维护第二份。
