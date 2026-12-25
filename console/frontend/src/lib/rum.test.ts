@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import {
+  DEFAULT_SAMPLE_RATE,
+  clsSummary,
+  createSink,
+  inpSummary,
+  lcpSummary,
+  parseSampleRate,
+  ratingFor,
+  routeForLocation,
+  rumEndpointAllowed,
+  shouldSample,
+} from './rum'
+
+describe('rum route labels', () => {
+  it('maps only the four main routes and ignores everything else', () => {
+    expect(routeForLocation('')).toBe('/')
+    expect(routeForLocation('#dashboard')).toBe('/')
+    expect(routeForLocation('#/qubes')).toBe('/qubes')
+    expect(routeForLocation('#monitoring')).toBe('/monitoring')
+    expect(routeForLocation('#jobs')).toBe('/jobs')
+    expect(routeForLocation('#settings')).toBeNull()
+    expect(routeForLocation('#/qubes/secret?token=1')).toBeNull()
+  })
+})
+
+describe('rum sampling and ratings', () => {
+  it('defaults to a bounded sample and fails closed on invalid values', () => {
+    expect(parseSampleRate(undefined)).toBe(DEFAULT_SAMPLE_RATE)
+    expect(parseSampleRate('')).toBe(DEFAULT_SAMPLE_RATE)
+    expect(parseSampleRate('0.25')).toBe(0.25)
+    expect(parseSampleRate('0')).toBe(0)
+    expect(parseSampleRate('1')).toBe(1)
+    expect(parseSampleRate('-0.1')).toBe(0)
+    expect(parseSampleRate('1.5')).toBe(0)
+    expect(parseSampleRate('nope')).toBe(0)
+  })
+
+  it('decides sampling deterministically from the injected random value', () => {
+    expect(shouldSample(() => 0.05, 0.1)).toBe(true)
+    expect(shouldSample(() => 0.2, 0.1)).toBe(false)
+    expect(shouldSample(() => 0.99, 1)).toBe(true)
+    expect(shouldSample(() => 0, 0)).toBe(false)
+  })
+
+  it('classifies each metric at its published thresholds', () => {
+    expect(ratingFor('LCP', 2500)).toBe('good')
+    expect(ratingFor('LCP', 4000)).toBe('needs-improvement')
+    expect(ratingFor('LCP', 4001)).toBe('poor')
+    expect(ratingFor('INP', 200)).toBe('good')
+    expect(ratingFor('INP', 500)).toBe('needs-improvement')
+    expect(ratingFor('INP', 501)).toBe('poor')
+    expect(ratingFor('CLS', 0.1)).toBe('good')
+    expect(ratingFor('CLS', 0.25)).toBe('needs-improvement')
+    expect(ratingFor('CLS', 0.26)).toBe('poor')
+  })
+})
+
+describe('rum metric summaries', () => {
+  it('uses the last LCP entry and records only the element tag and id', () => {
+    const summary = lcpSummary([
+      { startTime: 1200, element: { tagName: 'P', id: 'headline', textContent: 'secret' } },
+      { startTime: 1800, renderTime: 1850, loadTime: 0, element: { tagName: 'H1', id: 'title' } },
+    ])
+    expect(summary).toEqual({
+      value: 1800,
+      attribution: { element: 'h1#title', renderTime: 1850, loadTime: 0 },
+    })
+  })
+
+  it('rejects unsafe element ids and empty LCP input', () => {
+    expect(lcpSummary([])).toBeNull()
+    const summary = lcpSummary([{ startTime: 10, element: { tagName: 'IMG', id: 'a b<script>' } }])
+    expect(summary?.attribution.element).toBe('img')
+  })
+
+  it('sums layout shifts without recent input and attributes the largest', () => {
+    const summary = clsSummary([
+      { value: 0.05, hadRecentInput: false, sources: [{ node: { tagName: 'MAIN', id: 'content' } }] },
+      { value: 0.30, hadRecentInput: true, sources: [{ node: { tagName: 'DIV' } }] },
+      { value: 0.02, hadRecentInput: false, sources: [{ node: { tagName: 'FOOTER' } }] },
+    ])
+    expect(summary).toEqual({
+      value: 0.07,
+      attribution: { shifts: 2, element: 'main#content', largestShift: 0.05 },
+    })
+    expect(clsSummary([])).toEqual({ value: 0, attribution: { shifts: 0, element: 'none' } })
+  })
+
+  it('reports the largest session window when layout shifts are separated', () => {
+    const summary = clsSummary([
+      { startTime: 0, value: 0.04, hadRecentInput: false, sources: [{ node: { tagName: 'DIV', id: 'first' } }] },
+      { startTime: 200, value: 0.03, hadRecentInput: false, sources: [{ node: { tagName: 'DIV', id: 'second' } }] },
+      { startTime: 2500, value: 0.2, hadRecentInput: false, sources: [{ node: { tagName: 'MAIN', id: 'content' } }] },
+      { startTime: 2700, value: 0.01, hadRecentInput: false, sources: [{ node: { tagName: 'FOOTER' } }] },
+    ])
+    expect(summary).toEqual({
+      value: 0.21,
+      attribution: { shifts: 2, element: 'main#content', largestShift: 0.2 },
+    })
+  })
+
+  it('keeps the worst duration per interaction and reports its phases', () => {
+    const summary = inpSummary([
+      { interactionId: 7, duration: 120, startTime: 10, processingStart: 30, processingEnd: 90, name: 'click', target: { tagName: 'BUTTON', id: 'save' } },
+      { interactionId: 7, duration: 80, startTime: 20, processingStart: 25, processingEnd: 60, name: 'click', target: { tagName: 'BUTTON' } },
+      { interactionId: 8, duration: 60, startTime: 0, processingStart: 10, processingEnd: 40, name: 'keydown', target: { tagName: 'INPUT', id: 'search' } },
+      { interactionId: 0, duration: 999, name: 'pointermove', target: { tagName: 'BODY' } },
+    ])
+    expect(summary).toEqual({
+      value: 120,
+      attribution: { event: 'click', element: 'button#save', inputDelay: 20, processingTime: 60, presentationDelay: 40 },
+    })
+    expect(inpSummary([])).toBeNull()
+  })
+})
+
+describe('rum sink boundaries', () => {
+  it('accepts only relative same-origin endpoint paths', () => {
+    expect(rumEndpointAllowed('/api/v1/rum')).toBe('/api/v1/rum')
+    expect(rumEndpointAllowed(' /api/v1/rum ')).toBe('/api/v1/rum')
+    expect(rumEndpointAllowed('https://evil.example/rum')).toBeNull()
+    expect(rumEndpointAllowed('//evil.example/rum')).toBeNull()
+    expect(rumEndpointAllowed('javascript:alert(1)')).toBeNull()
+    expect(rumEndpointAllowed(undefined)).toBeNull()
+  })
+
+  it('dispatches locally and never beacons to an absolute endpoint', () => {
+    const dispatch = vi.fn()
+    const beacon = vi.fn()
+    vi.stubGlobal('navigator', { sendBeacon: beacon })
+    const metric = {
+      name: 'LCP' as const,
+      value: 1000,
+      rating: 'good' as const,
+      route: '/' as const,
+      pageLoadId: 'test',
+      attribution: { element: 'h1' },
+    }
+    createSink({ endpoint: 'https://evil.example/rum', dispatch })(metric)
+    expect(dispatch).toHaveBeenCalledWith(metric)
+    expect(beacon).not.toHaveBeenCalled()
+    createSink({ endpoint: '/api/v1/rum', dispatch })(metric)
+    expect(beacon).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+})

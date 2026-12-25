@@ -1,0 +1,256 @@
+// Privacy-preserving Web Vitals collection for the four main routes.
+//
+// Only the canonical route label and coarse attribution (element tag/id and
+// event name, never text, URL, query, cookie or token) are recorded. Sampling
+// is decided once per document load before observers start; the default sink
+// keeps metrics in-page unless a relative same-origin endpoint is configured.
+
+export type VitalName = 'LCP' | 'INP' | 'CLS'
+export type VitalRating = 'good' | 'needs-improvement' | 'poor'
+export type MainRoute = '/' | '/qubes' | '/monitoring' | '/jobs'
+
+export interface VitalMetric {
+  name: VitalName
+  value: number
+  rating: VitalRating
+  route: MainRoute
+  pageLoadId: string
+  attribution: Record<string, string | number>
+}
+
+export type VitalSink = (metric: VitalMetric) => void
+
+export interface VitalSummary {
+  value: number
+  attribution: Record<string, string | number>
+}
+
+export interface RumEnvironment {
+  VITE_RUM_SAMPLE_RATE?: string
+  VITE_RUM_ENDPOINT?: string
+}
+
+export const DEFAULT_SAMPLE_RATE = 0.1
+
+const ROUTES: Record<string, MainRoute> = {
+  '': '/',
+  dashboard: '/',
+  qubes: '/qubes',
+  monitoring: '/monitoring',
+  jobs: '/jobs',
+}
+
+const THRESHOLDS: Record<VitalName, [number, number]> = {
+  LCP: [2500, 4000],
+  INP: [200, 500],
+  CLS: [0.1, 0.25],
+}
+
+export function routeForLocation(location: string): MainRoute | null {
+  const key = location.replace(/^#/, '').replace(/^\/+/, '')
+  return ROUTES[key] ?? null
+}
+
+export function ratingFor(name: VitalName, value: number): VitalRating {
+  const [good, poor] = THRESHOLDS[name]
+  if (value <= good) return 'good'
+  if (value <= poor) return 'needs-improvement'
+  return 'poor'
+}
+
+export function parseSampleRate(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_SAMPLE_RATE
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < 0 || value > 1) return 0
+  return value
+}
+
+export function shouldSample(random: () => number, rate: number): boolean {
+  if (!(rate > 0)) return false
+  if (rate >= 1) return true
+  return random() < rate
+}
+
+export function rumEndpointAllowed(endpoint: string | undefined): string | null {
+  if (!endpoint) return null
+  const value = endpoint.trim()
+  return value.startsWith('/') && !value.startsWith('//') ? value : null
+}
+
+function elementLabel(node: unknown): string {
+  if (!node || typeof node !== 'object') return 'unknown'
+  const el = node as { tagName?: unknown; id?: unknown }
+  const tag = typeof el.tagName === 'string' ? el.tagName.toLowerCase() : ''
+  const safeTag = /^[a-z0-9-]{1,32}$/.test(tag) ? tag : 'unknown'
+  const id = typeof el.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(el.id) ? `#${el.id}` : ''
+  return `${safeTag}${id}`
+}
+
+function eventName(name: unknown): string {
+  return typeof name === 'string' && /^[a-z0-9_-]{1,32}$/i.test(name) ? name : 'other'
+}
+
+export function lcpSummary(entries: Array<Record<string, any>>): VitalSummary | null {
+  const entry = entries.at(-1)
+  if (!entry || typeof entry.startTime !== 'number') return null
+  return {
+    value: entry.startTime,
+    attribution: {
+      element: elementLabel(entry.element),
+      renderTime: typeof entry.renderTime === 'number' ? entry.renderTime : 0,
+      loadTime: typeof entry.loadTime === 'number' ? entry.loadTime : 0,
+    },
+  }
+}
+
+export function clsSummary(entries: Array<Record<string, any>>): VitalSummary | null {
+  let window: { value: number; shifts: number; largest: Record<string, any>; first: number; last: number } | null = null
+  let best: { value: number; shifts: number; largest: Record<string, any> } | null = null
+  const commitWindow = (): void => {
+    if (window && (!best || window.value > best.value)) {
+      best = { value: window.value, shifts: window.shifts, largest: window.largest }
+    }
+  }
+  for (const entry of entries) {
+    if (entry.hadRecentInput) continue
+    const amount = typeof entry.value === 'number' ? entry.value : 0
+    const start = typeof entry.startTime === 'number' ? entry.startTime : 0
+    if (window && start - window.last < 1000 && start - window.first < 5000) {
+      window.value += amount
+      window.shifts += 1
+      if (amount > (window.largest.value ?? 0)) window.largest = entry
+      window.last = start
+    } else {
+      commitWindow()
+      window = { value: amount, shifts: 1, largest: entry, first: start, last: start }
+    }
+  }
+  commitWindow()
+  if (!best) return { value: 0, attribution: { shifts: 0, element: 'none' } }
+  const source = Array.isArray(best.largest.sources) ? best.largest.sources[0] : undefined
+  return {
+    value: Math.round(best.value * 10000) / 10000,
+    attribution: {
+      shifts: best.shifts,
+      element: elementLabel(source?.node),
+      largestShift: Math.round((best.largest.value ?? 0) * 10000) / 10000,
+    },
+  }
+}
+
+export function inpSummary(entries: Array<Record<string, any>>): VitalSummary | null {
+  const worstByInteraction = new Map<number, Record<string, any>>()
+  for (const entry of entries) {
+    const id = entry.interactionId
+    if (typeof id !== 'number' || id <= 0) continue
+    const duration = typeof entry.duration === 'number' ? entry.duration : 0
+    const current = worstByInteraction.get(id)
+    if (!current || duration > (current.duration ?? 0)) worstByInteraction.set(id, entry)
+  }
+  let worst: Record<string, any> | null = null
+  for (const entry of worstByInteraction.values()) {
+    if (!worst || (entry.duration ?? 0) > (worst.duration ?? 0)) worst = entry
+  }
+  if (!worst) return null
+  const start = typeof worst.startTime === 'number' ? worst.startTime : 0
+  const processingStart = typeof worst.processingStart === 'number' ? worst.processingStart : start
+  const processingEnd = typeof worst.processingEnd === 'number' ? worst.processingEnd : processingStart
+  const duration = typeof worst.duration === 'number' ? worst.duration : 0
+  return {
+    value: duration,
+    attribution: {
+      event: eventName(worst.name),
+      element: elementLabel(worst.target),
+      inputDelay: Math.max(0, Math.round(processingStart - start)),
+      processingTime: Math.max(0, Math.round(processingEnd - processingStart)),
+      presentationDelay: Math.max(0, Math.round(start + duration - processingEnd)),
+    },
+  }
+}
+
+export function createSink(options: { endpoint?: string; dispatch?: VitalSink } = {}): VitalSink {
+  const endpoint = rumEndpointAllowed(options.endpoint)
+  return (metric) => {
+    try {
+      options.dispatch?.(metric)
+    } catch {
+      // A reporting hook must never break the console.
+    }
+    if (!endpoint || typeof navigator === 'undefined') return
+    try {
+      const body = JSON.stringify(metric)
+      if (typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }))
+      } else if (typeof fetch === 'function') {
+        void fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive: true,
+        }).catch(() => {})
+      }
+    } catch {
+      // RUM is best-effort and must stay off the render path.
+    }
+  }
+}
+
+export function initWebVitals(
+  env: RumEnvironment = {},
+  target: Window = window,
+): void {
+  if (typeof PerformanceObserver === 'undefined') return
+  const route = routeForLocation(target.location.hash)
+  if (!route) return
+  if (!shouldSample(Math.random, parseSampleRate(env.VITE_RUM_SAMPLE_RATE))) return
+
+  const pageLoadId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const dispatch: VitalSink = (metric) => {
+    target.dispatchEvent(new CustomEvent('qubes:web-vital', { detail: metric }))
+  }
+  const send = createSink({ endpoint: env.VITE_RUM_ENDPOINT, dispatch })
+  const emit = (name: VitalName, summary: VitalSummary | null): void => {
+    if (!summary) return
+    send({
+      name,
+      value: summary.value,
+      rating: ratingFor(name, summary.value),
+      route,
+      pageLoadId,
+      attribution: summary.attribution,
+    })
+  }
+
+  const lcp: Array<Record<string, any>> = []
+  const cls: Array<Record<string, any>> = []
+  const inp: Array<Record<string, any>> = []
+  const observe = (type: string, buffer: Array<Record<string, any>>, options: Record<string, unknown> = {}) => {
+    try {
+      const observer = new PerformanceObserver((list) => {
+        buffer.push(...list.getEntries())
+      })
+      observer.observe({ type, buffered: true, ...options } as PerformanceObserverInit)
+    } catch {
+      // Unsupported entry types are ignored; other metrics still run.
+    }
+  }
+  observe('largest-contentful-paint', lcp)
+  observe('layout-shift', cls)
+  observe('event', inp, { durationThreshold: 40 })
+
+  let emitted = false
+  const flush = (): void => {
+    if (emitted) return
+    emitted = true
+    emit('LCP', lcpSummary(lcp))
+    emit('CLS', clsSummary(cls))
+    emit('INP', inpSummary(inp))
+  }
+  target.addEventListener('pagehide', flush, { once: true })
+  target.addEventListener('visibilitychange', () => {
+    if (target.document.visibilityState === 'hidden') flush()
+  })
+}
