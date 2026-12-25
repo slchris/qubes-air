@@ -1,5 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import fs from 'fs'
 import path from 'path'
 
@@ -35,7 +37,20 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [svelte()],
+    plugins: [
+      svelte(),
+      {
+        name: 'bundle-size-budget',
+        apply: 'build',
+        closeBundle() {
+          execFileSync(
+            process.execPath,
+            [fileURLToPath(new URL('./scripts/check-bundle-budget.mjs', import.meta.url))],
+            { stdio: 'inherit' },
+          )
+        },
+      },
+    ],
     
     // 针对 Qubes OS 轻量化优化
     build: {

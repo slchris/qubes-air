@@ -1,0 +1,77 @@
+# 前端性能基线与 Bundle 预算
+
+更新：2026-12-26。本文把 **lab（本机构建 + 无头浏览器）** 与 **field（真实用户 RUM）**
+分开记录；未测出的数字不填推测值。当前前端是 Svelte 5 + Vite 8（`console/frontend`），
+四个主路由都是同一 SPA 的 hash 视图：
+
+| 路由 | Hash |
+|---|---|
+| `/` | `#dashboard` |
+| `/qubes` | `#qubes` |
+| `/monitoring` | `#monitoring` |
+| `/jobs` | `#jobs` |
+
+`App.svelte` 静态导入所有视图，没有按路由懒加载，因此四个路由的 initial JS 是同一份入口
+与 vendor chunk。
+
+## Lab 基线（单次运行，不是 field 数据）
+
+环境：Node 22.24.0、Vite 8.3.4、Chrome 159.0.8154.107 headless、1280×800、无网络/CPU
+节流；`vite preview` 服务生产构建，API 由 Playwright `page.route` 返回空的成功响应。
+LCP/CLS 由 `PerformanceObserver` 采集，INP 通过点击一次侧栏按钮（`pointerdown`）采集。
+
+| 路由 | Initial JS raw (B) | Initial JS gzip (B) | 总传输 gzip (B) | LCP (ms) | INP (ms) | CLS |
+|---|---:|---:|---:|---:|---:|---:|
+| `/` | 157003 | 54051 | 63046 | 80 | 16 | 0 |
+| `/qubes` | 157003 | 54051 | 63046 | 68 | 16 | 0 |
+| `/monitoring` | 157003 | 54051 | 63046 | 64 | 16 | 0 |
+| `/jobs` | 157003 | 54051 | 63046 | 64 | 16 | 0 |
+
+- 总传输 gzip 包含上述 JS 和 8995 B gzip 的 CSS，不含 HTML；分 chunk 独立 gzip 后求和。
+- 四次运行的 LCP 元素都是 `p`（会话检查/占位文本），`loadTime=0`、`renderTime≈startTime`，
+  没有资源加载阶段；当前 lab 的主要耗时在渲染延迟，而不是下载。这个空 API 结果不代表真实
+  后端或移动网络。
+- 尚未运行移动设备仿真 + 网络节流的 Lighthouse，因此**真实失败阶段与移动端 LCP 元素仍需
+  用 Lighthouse 确认**；不要用上表单次 lab 数字宣称 field 改善。
+- INP 是单次 `pointerdown` 的 event-timing 值，仅用于确认采集链路，不构成交互压力基线。
+
+## Field 基线（RUM）
+
+当前**没有 field 数字**：生产尚未部署采样 RUM endpoint，也没有足够真实流量。启用后，
+`qubes:web-vital`（或配置的同源 endpoint）事件按下方隐私/采样规则给出 field LCP、INP、CLS；
+在收到真实样本前，field 表格保持为空，不与 lab 数字混写。
+
+## RUM 隐私与采样审查
+
+实现位于 `console/frontend/src/lib/rum.ts`，在 `main.ts` 启动时初始化：
+
+- 只采集 `LCP`、`INP`、`CLS` 三个指标；只给四个主路由打标签（`/`、`/qubes`、
+  `/monitoring`、`/jobs`），其他路由直接忽略。
+- Attribution 只保留经过白名单校验的元素标签名、安全 `id`（`[A-Za-z0-9_-]{1,64}`）、
+  事件名和计时数值。不采集元素文本、class、URL、query、hash 原值、cookie、token、
+  `Authorization` 或其他请求头。
+- 每次文档加载生成一个随机 `pageLoadId`（UUID），不持久化、不跨加载拼接身份；hash 路由共享
+  同一次加载的指标，route 取初始化时的落地路由。
+- 默认采样率 `0.1`（10%），在启动 observer 前按文档加载决定；`VITE_RUM_SAMPLE_RATE` 仅接受
+  `[0,1]`，非法值按 `0` 关闭采样。
+- 默认 sink 只在页面内派发 `qubes:web-vital` `CustomEvent`，不发网络请求。只有显式设置
+  `VITE_RUM_ENDPOINT` 且值为单斜杠开头的同源相对路径（拒绝绝对 URL 与 `//host`）时，才用
+  `navigator.sendBeacon` 尽力发送 JSON。启用该 endpoint 前仍需补服务端认证、请求体上限、
+  限流和存储保留策略评审。
+
+## Bundle 预算
+
+`console/frontend/scripts/check-bundle-budget.mjs` 在 `npm run build` 后解析
+`dist/index.html` 引用的 JS/CSS（入口与 `modulepreload`），按 gzip 9 计算大小并与预算比较：
+
+| 项目 | 预算 (B) | 当前 (B) |
+|---|---:|---:|
+| Initial JS gzip | 65536 | 54051 |
+| Initial JS raw | 184320 | 157003 |
+| CSS gzip | 16384 | 8995 |
+| 总传输 gzip | 98304 | 63046 |
+
+超预算时脚本输出失败项并以非零退出；`vite.config.ts` 在 build 完成后调用它，
+`npm run build`、`make frontend-check` 与现有 CI Build/Release 流程因此都会拦截回归。
+`node scripts/check-bundle-budget.mjs --dist dist` 可单独复核；`npm run test` 包含
+`scripts/check-bundle-budget.test.ts`，其中用 200 KiB 随机 JS 构造故意回归并断言命令失败。
