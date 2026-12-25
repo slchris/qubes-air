@@ -73,10 +73,12 @@ SHA256 → 应用 `qubesair.console`。见 [`salt/qubesair/README.md`](https://g
 
 ## 本地质量门禁
 
-需将 Go 1.26.10、golangci-lint、govulncheck、Node/npm、Python 3 与 ShellCheck 加入 PATH，
+需将 Go 1.26.12、golangci-lint、govulncheck、Node/npm、Python 3 与 ShellCheck 加入 PATH，
 并给 Python 3 装上 yamllint 模块（`python3 -m pip install --user yamllint==1.35.1`）。
-`console/backend/go.mod` 要求 Go 1.26.10：1.26.9 的标准库含 GO-2026-6809（crypto/x509），过不了 govulncheck。
-本轮验证使用 Go 1.26.10、golangci-lint 2.12.2、govulncheck 1.1.4。
+`console/backend/go.mod` 的 `go` 行是 1.26.10，并声明 `toolchain go1.26.12`：GO-2026-6809、
+GO-2026-7037 等标准库漏洞已在 1.26.12 修复。`GOTOOLCHAIN` 未设置（例如本地默认）时
+go 命令会自动切换到 1.26.12；CI 的 `actions/setup-go` 设置 `GOTOOLCHAIN=local`，所以各 workflow
+显式钉 `env.GO_VERSION: '1.26.12'`。验证使用 Go 1.26.12、golangci-lint 2.12.2、govulncheck 1.1.4。
 
 ```bash
 make check-tools
