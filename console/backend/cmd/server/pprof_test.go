@@ -54,7 +54,10 @@ func TestPprofServesSeparateListenerAndStopsOnShutdown(t *testing.T) {
 	}
 
 	shutdownPprof(srv)
-	_, err = client.Get("http://" + addr + "/debug/pprof/")
+	resp, err := client.Get("http://" + addr + "/debug/pprof/")
 	require.Error(t, err, "listener must stop on shutdown")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	shutdownPprof(nil)
 }
