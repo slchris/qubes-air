@@ -40,8 +40,16 @@ func TestXpraDialUsesKernelServerIdentity(t *testing.T) {
 	require.NoError(t, conn.Close())
 }
 
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "air-desktop-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	return dir
+}
+
 func TestSocketDoesNotReplaceExistingEndpoint(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	require.NoError(t, os.Chmod(dir, 0700))
 	path := filepath.Join(dir, "control.sock")
 	listener, err := listenSocket(path, uint32(os.Getuid()))
@@ -60,7 +68,7 @@ func TestSocketDoesNotReplaceExistingEndpoint(t *testing.T) {
 }
 
 func TestRuntimeDirectoryAndRootRefusal(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	uid := uint32(os.Getuid())
 	require.NoError(t, os.Chmod(dir, 0755))
 	_, err := listenSocket(filepath.Join(dir, "control.sock"), uid)
@@ -68,7 +76,7 @@ func TestRuntimeDirectoryAndRootRefusal(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0700))
 	_, err = listenSocket(filepath.Join(dir, "control.sock"), uid+1)
 	require.Error(t, err)
-	link := filepath.Join(t.TempDir(), "runtime")
+	link := filepath.Join(shortTempDir(t), "runtime")
 	require.NoError(t, os.Symlink(dir, link))
 	_, err = listenSocket(filepath.Join(link, "control.sock"), uid)
 	require.Error(t, err)

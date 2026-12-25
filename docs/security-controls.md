@@ -263,6 +263,13 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
 - 认证与授权：走完整的 `/api/v1` 链。未认证返回 401；read-only 与 control scope 都可读；
   这些接口汇总所有 zone，zone token 一律 403，不提供按 zone 过滤的视图。
 - 请求体与限流：只有 GET，沿用链上的请求体上限（UD-1b）与每客户端限流（UD-1）。
+- 请求指标：`/monitoring/metrics` 额外返回 `requests`，含全部请求的 `aggregate` 与按方法/路由模板
+  分组的延迟和错误摘要（`avg_latency_ms`、`max_latency_ms`、`error_rate`）。
+  窗口为最近 5 分钟，环形缓冲最多保留 4096 个样本，所以内存有界、样本超量时只保留最近的部分；
+  只存在进程内，重启后清零，不写库也不进审计。错误指状态码 >=500（含被 Recovery 转成 500 的
+  处理器 panic）；指标中间件挂在 `gin.Recovery()` 外层，因此无状态码的 panic 不会被记成 200。
+  标签取自 Gin 路由模板和 HTTP 方法允许列表，未匹配路径统一记 `unmatched`，不含具体路径 ID、
+  查询参数、请求体、头或凭据（`internal/middleware/request_metrics.go`）。
 - 超时：`/monitoring/qubes` 整次读取 10 秒、单个 Qube 5 秒，最多 8 路并发。到点没读到的 Qube
   标 `provider_metrics_timeout`，其余结果照常返回。收集方不等待忽略 context 的 provider 调用，
   所以响应落在 15 秒写超时之内（[UD-25](runtime-defaults.md)）。
