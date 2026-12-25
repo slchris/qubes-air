@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +60,41 @@ func TestRequestMetricsRingIsBounded(t *testing.T) {
 	assert.Equal(t, 2, snapshot.MaxSamples)
 	assert.Equal(t, 2, snapshot.Aggregate.Requests)
 	assert.InDelta(t, 4, snapshot.Aggregate.MaxLatencyMS, 0.001)
+}
+
+func TestRequestMetricsConcurrentWritersKeepConsistentSnapshot(t *testing.T) {
+	metrics := NewRequestMetrics()
+	metrics.samples = make([]requestSample, 0, 64)
+	const (
+		writers  = 8
+		perWrite = 100
+	)
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWrite; i++ {
+				status := http.StatusOK
+				if i%2 == 0 {
+					status = http.StatusInternalServerError
+				}
+				metrics.Observe(http.MethodGet, "/api/v1/qubes/:id", status, time.Duration(i)*time.Microsecond)
+				metrics.Snapshot()
+			}
+		}()
+	}
+	wg.Wait()
+
+	snapshot := metrics.Snapshot()
+	assert.Equal(t, 64, snapshot.Aggregate.Requests, "the ring stays bounded under concurrent writers")
+	assert.Equal(t, 64, snapshot.MaxSamples)
+	assert.LessOrEqual(t, snapshot.Aggregate.Errors, snapshot.Aggregate.Requests)
+	require.Len(t, snapshot.Routes, 1)
+	assert.Equal(t, snapshot.Aggregate.Requests, snapshot.Routes[0].Requests)
+	assert.Equal(t, snapshot.Aggregate.Errors, snapshot.Routes[0].Errors)
+	assert.Equal(t, http.MethodGet, snapshot.Routes[0].Method)
+	assert.Equal(t, "/api/v1/qubes/:id", snapshot.Routes[0].Route)
 }
 
 func TestRequestMetricsLabelsIgnoreQueryAndConcretePaths(t *testing.T) {
