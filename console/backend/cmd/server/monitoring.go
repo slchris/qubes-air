@@ -24,5 +24,6 @@ func newMonitoringHandler(
 		service.NewRuntimeMetricsCollector(qubeRepo, zoneRepo, qubeInfraRepo, providerRegistry)).
 		WithAlertSources(zoneRepo, qubeRepo).
 		WithAlertAcknowledgements(repository.NewAlertAcknowledgementRepository(db)).
-		WithAlertEvents(repository.NewMonitoringAlertEventRepository(db))
+		WithAlertEvents(repository.NewMonitoringAlertEventRepository(db)).
+		WithQueryMetrics(db)
 }

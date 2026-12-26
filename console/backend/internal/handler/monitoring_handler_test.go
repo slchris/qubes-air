@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/slchris/qubes-air/console/internal/database"
 	"github.com/slchris/qubes-air/console/internal/middleware"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/provider"
@@ -94,6 +95,51 @@ func TestMonitoringAlertsSayAlertingIsNotImplemented(t *testing.T) {
 	assert.Equal(t, []any{}, body["alerts"])
 	assert.InDelta(t, 0, body["total"], 0)
 	assert.Equal(t, "not_implemented", body["alerts_status"])
+}
+
+type queryMetricsStub struct {
+	snap database.QueryMetricsSnapshot
+}
+
+func (s queryMetricsStub) QueryMetrics() database.QueryMetricsSnapshot { return s.snap }
+
+func TestMonitoringDatabaseMetricsReturnsTopQueries(t *testing.T) {
+	h := NewMonitoringHandler(measuredHost(), nil).WithQueryMetrics(queryMetricsStub{
+		snap: database.QueryMetricsSnapshot{
+			SampleLimit:        1024,
+			MaxStatementShapes: 512,
+			LockWaitEvents:     3,
+			Top: []database.QueryStat{{
+				Statement: "SELECT * FROM jobs WHERE id = ?",
+				Calls:     42,
+				TotalMS:   10.5,
+				P50MS:     0.2,
+				P95MS:     0.5,
+			}},
+		},
+	})
+	recorder, body := serveMonitoring(t, h, http.MethodGet, "/api/monitoring/database")
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	assert.InDelta(t, 1024, body["sample_limit"], 0)
+	assert.InDelta(t, 3, body["lock_wait_events"], 0)
+	top, ok := body["top"].([]any)
+	require.True(t, ok)
+	require.Len(t, top, 1)
+	first, ok := top[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "SELECT * FROM jobs WHERE id = ?", first["statement"])
+	assert.InDelta(t, 42, first["calls"], 0)
+
+	queriesRecorder, queriesBody := serveMonitoring(t, h, http.MethodGet, "/api/monitoring/queries")
+	require.Equal(t, http.StatusOK, queriesRecorder.Code)
+	assert.Equal(t, body["top"], queriesBody["top"])
+}
+
+func TestMonitoringDatabaseMetricsReportUnconfiguredSource(t *testing.T) {
+	recorder, body := serveMonitoring(t, NewMonitoringHandler(measuredHost(), nil), http.MethodGet, "/api/monitoring/database")
+	require.Equal(t, http.StatusNotImplemented, recorder.Code)
+	assert.Equal(t, "database query metrics are not configured", body["message"])
 }
 
 func TestQubeMetricsEndpointReturnsCollectorState(t *testing.T) {
