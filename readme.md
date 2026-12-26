@@ -147,8 +147,11 @@ npm run build
 
 ## 安全提示
 
-真实环境必须**对外监听要么用 TLS、要么只监听 loopback**（默认 `0.0.0.0:8080` 是明文 HTTP，
-且 `Production` 模式不会因为明文而拒绝启动），并设置 `QUBES_AIR_PRODUCTION=true`、独立的 API token、
+真实环境必须**对外监听要么用 TLS、要么只监听 loopback**：默认只监听 `127.0.0.1:8080`
+（明文 HTTP，仅本机可达）。改成非 loopback 地址时，缺 API token、仍使用内置开发加密密钥、
+或 CORS 为通配 `*`，三条任一未满足就会拒绝启动；只有一次性本地开发栈才通过显式的
+`QUBES_AIR_ALLOW_INSECURE_BIND=true` 放行（`docker-compose.yml` 使用它）。
+`QUBES_AIR_PRODUCTION=true` 的严格校验保持不变。真实环境仍要设置独立的 API token、
 32 字节加密密钥和受限 CORS。审计是 JSON lines 写到 stderr，库里另存一份有上限的副本（90 天，未认证的失败请求与限流拒绝只抽样）；
 逐条完整、更长或防篡改的留存需部署方接住 stderr；
 逐条硬要求与核对命令见[生产部署安全要求](docs/deployment-requirements.md)。不要把
