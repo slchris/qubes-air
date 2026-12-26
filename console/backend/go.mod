@@ -43,8 +43,8 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.2.11 // indirect
 	golang.org/x/arch v0.3.0 // indirect
-	// v0.64.0 is the fix line for CVE-2026-78669 and the other x/net
-	// advisories reported against v0.60.0.
+	// v0.60.0 is the fix line for CVE-2026-78669 (GO-2026-6611); v0.64.0
+	// fixes GO-2026-7051 and GO-2026-7052.
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

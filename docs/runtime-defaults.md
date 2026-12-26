@@ -282,8 +282,11 @@ data disk 未设置时由 provider 落 `defaultDataDiskGB = 10`（`internal/prov
 以后改 Node 版本时，上表 5 处 workflow 与 `.nvmrc` 必须一起改。
 
 Go 版本统一走 `env.GO_VERSION: '1.26.12'` 或 `go-version-file: console/backend/go.mod`
-（`dependency.yml:22`、`release.yml:91`）。钉到 1.26.12 是因为 1.26.10 及更早补丁的标准库
-含 GO-2026-6809（crypto/x509 对受损中间证书的处理）、GO-2026-7037 等漏洞，修复都在 1.26.12。
+（`dependency.yml:22`、`release.yml:91`）。钉到 1.26.12 是因为 1.26.11 及更早补丁的标准库
+含 GO-2026-7037（Content-Type/Content-Disposition 解析过量分配）、GO-2026-7051/7052
+（net/http 与 ReverseProxy 的 CPU 消耗）等漏洞，修复都在 1.26.12。再往前的
+1.26.9 及更早补丁的标准库含 GO-2026-6809（crypto/x509 对受损中间证书的处理），
+该漏洞已在 1.26.10 修复。
 `go.mod` 的 `go` 行直接要求 1.26.12，因此 `release.yml` 通过 `go-version-file` 读到的就是
 1.26.12，`GOTOOLCHAIN=go1.26.10` 编译会被拒绝；`actions/setup-go` 设置 `GOTOOLCHAIN=local`，
 所以 build/codeql/dependency/lint/security 五个 workflow 也必须显式设为 1.26.12。
