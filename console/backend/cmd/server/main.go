@@ -1193,7 +1193,14 @@ func setupRouter(cfg *config.Config, deps *Dependencies) *gin.Engine {
 	if err := configureTrustedProxies(r); err != nil {
 		log.Fatalf("server: %v", err)
 	}
+	// Metrics wraps Recovery so a panic that Recovery turns into a 500 is
+	// recorded as a server error instead of a status-less 200.
+	requestMetrics := middleware.NewRequestMetrics()
+	r.Use(requestMetrics.Middleware())
 	r.Use(gin.Recovery())
+	if deps.monitoringHandler != nil {
+		deps.monitoringHandler.WithRequestMetrics(requestMetrics)
+	}
 	r.Use(gin.Logger())
 	r.Use(securityHeaders())
 	r.Use(corsMiddleware(cfg))

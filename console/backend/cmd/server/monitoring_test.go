@@ -94,6 +94,9 @@ func TestMonitoringIsWiredToTheHostSamplerAndProviders(t *testing.T) {
 		want = "console-host-linux"
 	}
 	assert.Equal(t, want, metrics["source"])
+	requests, ok := body["requests"].(map[string]any)
+	require.True(t, ok, "request metrics are wired into /monitoring/metrics")
+	assert.Equal(t, float64(300), requests["window_seconds"])
 
 	code, body = get("/api/v1/monitoring/qubes")
 	require.Equal(t, http.StatusOK, code)
