@@ -157,3 +157,7 @@ npm run build
 逐条硬要求与核对命令见[生产部署安全要求](docs/deployment-requirements.md)。不要把
 云凭据、CA 私钥、LUKS 密钥、Relay/agent 私钥提交到 Git。凭据存放、轮换和销毁步骤见
 [凭据文档](docs/credential-vault.md)与[销毁流程](docs/credential-destruction.md)。
+
+允许发送 Proxmox 凭据的主机还必须列入
+`orchestrator.proxmox_allowed_hosts` / `QUBES_AIR_PROXMOX_ALLOWED_HOSTS`；名单默认为空，拒绝所有
+Proxmox endpoint，升级前需先填好。

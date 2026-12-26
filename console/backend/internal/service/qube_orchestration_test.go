@@ -33,7 +33,7 @@ func setupQubeServiceWithExecutor(t *testing.T, exec orchestrator.Executor, extr
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
 
-	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	opts := append([]QubeServiceOption{WithExecutor(exec)}, extra...)
 	qubeSvc := NewQubeService(qubeRepo, zoneRepo, opts...)
 
@@ -58,8 +58,9 @@ func createQubeForOrch(t *testing.T, zoneSvc ZoneService, qubeSvc QubeService, f
 	ctx := context.Background()
 
 	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{
-		Name: "Orch Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Orch Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	})
 	require.NoError(t, err)
 	_, err = zoneSvc.Connect(ctx, zone.ID)

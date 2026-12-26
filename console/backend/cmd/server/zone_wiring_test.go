@@ -24,6 +24,7 @@ func TestZoneCreateIsGatedByTheWiredRegistry(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = gin.TestMode
 	cfg.Database.DSN = filepath.Join(t.TempDir(), "console.db")
+	cfg.Orchestrator.ProxmoxAllowedHosts = []string{"proxmox.local"}
 
 	deps, err := initDependencies(cfg)
 	require.NoError(t, err)
@@ -31,7 +32,10 @@ func TestZoneCreateIsGatedByTheWiredRegistry(t *testing.T) {
 	router := setupRouter(cfg, deps)
 
 	createZone := func(zoneType models.ZoneType) int {
-		body, err := json.Marshal(models.ZoneCreateRequest{Name: "zone-" + string(zoneType), Type: zoneType})
+		body, err := json.Marshal(models.ZoneCreateRequest{
+			Name: "zone-" + string(zoneType), Type: zoneType,
+			Config: models.ZoneConfig{Endpoint: "https://proxmox.local:8006"},
+		})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/zones", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -54,6 +58,7 @@ func TestZoneCreateChecksCredentialReferencesAsWired(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = gin.TestMode
 	cfg.Database.DSN = filepath.Join(t.TempDir(), "console.db")
+	cfg.Orchestrator.ProxmoxAllowedHosts = []string{"proxmox.local"}
 
 	deps, err := initDependencies(cfg)
 	require.NoError(t, err)
@@ -75,7 +80,7 @@ func TestZoneCreateChecksCredentialReferencesAsWired(t *testing.T) {
 	require.NoError(t, json.Unmarshal(cred.Body.Bytes(), &created))
 
 	zone := func(credentialID string) int {
-		return post("/api/v1/zones", `{"name":"z-`+credentialID+`","type":"proxmox","config":{"proxmox":{"credential_id":"`+credentialID+`"}}}`).Code
+		return post("/api/v1/zones", `{"name":"z-`+credentialID+`","type":"proxmox","config":{"endpoint":"https://proxmox.local:8006","proxmox":{"credential_id":"`+credentialID+`"}}}`).Code
 	}
 	assert.Equal(t, http.StatusCreated, zone(created.Credential.ID))
 	assert.Equal(t, http.StatusUnprocessableEntity, zone("no-such-credential"))

@@ -39,7 +39,7 @@ func setupQubeTestRouter(t *testing.T) (*gin.Engine, service.ZoneService, servic
 
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
-	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), service.WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	qubeSvc := service.NewQubeService(qubeRepo, zoneRepo)
 
 	qubeHandler := NewQubeHandler(qubeSvc)
@@ -61,8 +61,9 @@ func createTestZoneForHandler(t *testing.T, zoneSvc service.ZoneService) *models
 
 	ctx := context.Background()
 	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{
-		Name: "Test Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Test Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	})
 	require.NoError(t, err)
 
@@ -299,7 +300,7 @@ func setupQubeAppsTestRouter(t *testing.T, xport transport.Transport) (*gin.Engi
 
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
-	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), service.WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	qubeSvc := service.NewQubeService(qubeRepo, zoneRepo, service.WithTransport(xport))
 
 	qubeHandler := NewQubeHandler(qubeSvc)
@@ -489,7 +490,7 @@ func appTestService(t *testing.T, xport transport.Transport) (service.QubeServic
 
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
-	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), service.WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	qubeSvc := service.NewQubeService(qubeRepo, zoneRepo, service.WithTransport(xport))
 
 	zone := createTestZoneForHandler(t, zoneSvc)

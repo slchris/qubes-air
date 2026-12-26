@@ -44,7 +44,7 @@ func newRefZoneService(t *testing.T, refs ZoneCredentialRefs) (ZoneService, repo
 		_ = os.Remove(f.Name())
 	})
 	zoneRepo := repository.NewZoneRepository(db)
-	var opts []ZoneServiceOption
+	opts := []ZoneServiceOption{WithProxmoxAllowedHosts(testProxmoxAllowlist(t))}
 	if refs != nil {
 		opts = append(opts, WithCredentialRefs(refs))
 	}
@@ -77,9 +77,9 @@ func TestZoneCredentialReferenceIsChecked(t *testing.T) {
 	assert.ErrorIs(t, err, ErrZoneCredentialNotFound, "a console row reads as not found")
 	assert.ErrorIs(t, err, ErrConsoleCredential, "but stays distinguishable for the audit trail")
 
-	err = create(models.ZoneConfig{GCP: &models.GCPZoneConfig{CredentialID: "no-such-credential"}})
+	err = create(models.ZoneConfig{Endpoint: "https://pve.example:8006", GCP: &models.GCPZoneConfig{CredentialID: "no-such-credential"}})
 	assert.ErrorIs(t, err, ErrZoneCredentialNotFound, "the GCP reference is checked too")
-	require.NoError(t, create(models.ZoneConfig{GCP: &models.GCPZoneConfig{CredentialID: "cred-gcp"}}))
+	require.NoError(t, create(models.ZoneConfig{Endpoint: "https://pve.example:8006", GCP: &models.GCPZoneConfig{CredentialID: "cred-gcp"}}))
 
 	err = create(proxmoxConfig("https://pve.example:8006", "broken"))
 	require.Error(t, err)
