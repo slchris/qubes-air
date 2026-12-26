@@ -78,7 +78,7 @@ func parseFlags(args []string) (config, error) {
 	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 5*time.Second, "per-request timeout")
 	fs.DurationVar(&cfg.maxP95, "max-p95", 500*time.Millisecond, "failing p95 latency threshold")
 	fs.Float64Var(&cfg.maxErrorRate, "max-error-rate", 0.01, "failing error-rate threshold (0-1)")
-	fs.StringVar(&cfg.confirmTarget, "confirm-target", "", "exact -base-url required for non-loopback targets")
+	fs.StringVar(&cfg.confirmTarget, "confirm-target", "", "exact -base-url required for every target, including loopback")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -262,21 +262,26 @@ func isThroughputPlateau(stages []stageResult) bool {
 	if curr.concurrency <= 0 || curr.rps <= 0 {
 		return false
 	}
-	var peakRPS, peakPerWorker float64
+	var peakPerWorker, referenceRPS float64
+	haveReference := false
 	for _, s := range stages[:len(stages)-1] {
-		if s.rps > peakRPS {
-			peakRPS = s.rps
+		if s.concurrency <= 0 {
+			continue
 		}
-		if s.concurrency > 0 {
-			if perWorker := s.rps / float64(s.concurrency); perWorker > peakPerWorker {
-				peakPerWorker = perWorker
+		if perWorker := s.rps / float64(s.concurrency); perWorker > peakPerWorker {
+			peakPerWorker = perWorker
+		}
+		if s.concurrency*6 <= curr.concurrency*5 {
+			haveReference = true
+			if s.rps > referenceRPS {
+				referenceRPS = s.rps
 			}
 		}
 	}
-	if peakRPS <= 0 || peakPerWorker <= 0 {
+	if !haveReference || peakPerWorker <= 0 || referenceRPS <= 0 {
 		return false
 	}
-	if curr.rps >= peakRPS*1.05 {
+	if curr.rps >= referenceRPS*1.05 {
 		return false
 	}
 	currPerWorker := curr.rps / float64(curr.concurrency)
