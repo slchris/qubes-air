@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,7 +68,7 @@ func parseFlags(args []string) (config, error) {
 	fs := flag.NewFlagSet("qubes-air-loadtest", flag.ContinueOnError)
 	var cfg config
 	var stages string
-	fs.StringVar(&cfg.baseURL, "base-url", "http://127.0.0.1:8098", "Console base URL (loopback unless -confirm-target matches)")
+	fs.StringVar(&cfg.baseURL, "base-url", "http://127.0.0.1:8098", "Console base URL (requires -confirm-target to match exactly)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "file containing the API token (never pass tokens on argv)")
 	fs.StringVar(&cfg.jobID, "job-id", "", "id of a finished job for log streaming (a finished job is discovered when empty)")
 	fs.StringVar(&stages, "stages", "1,4,8,16", "comma-separated concurrency stages")
@@ -78,7 +77,7 @@ func parseFlags(args []string) (config, error) {
 	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 5*time.Second, "per-request timeout")
 	fs.DurationVar(&cfg.maxP95, "max-p95", 500*time.Millisecond, "failing p95 latency threshold")
 	fs.Float64Var(&cfg.maxErrorRate, "max-error-rate", 0.01, "failing error-rate threshold (0-1)")
-	fs.StringVar(&cfg.confirmTarget, "confirm-target", "", "exact -base-url required for non-loopback targets")
+	fs.StringVar(&cfg.confirmTarget, "confirm-target", "", "exact -base-url required to authorize any target")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -150,21 +149,13 @@ func validateTarget(raw, confirm string) error {
 	if u.User != nil {
 		return errors.New("-base-url must not contain credentials")
 	}
-	if isLoopbackHost(u.Hostname()) {
-		return nil
+	if u.Fragment != "" || u.RawQuery != "" {
+		return fmt.Errorf("invalid -base-url %q: must not contain a query or fragment", raw)
 	}
 	if confirm != raw {
-		return fmt.Errorf("non-loopback target %q requires -confirm-target=%q (staging only; production needs explicit authorization)", raw, raw)
+		return fmt.Errorf("target %q requires -confirm-target=%q (staging only; production needs explicit authorization)", raw, raw)
 	}
 	return nil
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func readToken(path string) (string, error) {
@@ -203,7 +194,11 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	client := newHTTPClient(cfg.requestTimeout, maxConcurrency)
 	jobID := cfg.jobID
 	if jobID == "" {
-		jobID = discoverJobID(ctx, client, base, token)
+		discovered, err := discoverJobID(ctx, client, base, token)
+		if err != nil {
+			return fmt.Errorf("discover finished job for log stream: %w", err)
+		}
+		jobID = discovered
 	}
 	paths := scenarioPaths(jobID)
 	fmt.Fprintf(out, "target: %s\n", base)
@@ -223,7 +218,7 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 			fmt.Fprintf(out, "knee: concurrency=%d reason=%s\n", r.concurrency, r.breach)
 			return fmt.Errorf("threshold failed at concurrency %d: %s", r.concurrency, r.breach)
 		}
-		if i > 0 && results[i-1].rps > 0 && r.rps < results[i-1].rps*1.05 {
+		if i > 0 && results[i-1].rps > 0 && r.rps < results[i-1].rps*plateauGrowthFactor(results[i-1].concurrency, r.concurrency) {
 			fmt.Fprintf(out, "knee: concurrency=%d reason=throughput plateau (%.1f -> %.1f rps)\n",
 				r.concurrency, results[i-1].rps, r.rps)
 			fmt.Fprintln(out, "result: PASS")
@@ -235,23 +230,34 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	return nil
 }
 
-func discoverJobID(ctx context.Context, client *http.Client, base, token string) string {
+func plateauGrowthFactor(prevConcurrency, concurrency int) float64 {
+	fraction := float64(concurrency-prevConcurrency) / float64(prevConcurrency)
+	if fraction > 1 {
+		fraction = 1
+	}
+	if fraction < 0 {
+		fraction = 0
+	}
+	return 1 + 0.05*fraction
+}
+
+func discoverJobID(ctx context.Context, client *http.Client, base, token string) (string, error) {
 	// Log streaming for a queued or running job does not close until the job
 	// finishes, so every request would wait for the per-request timeout. Pick
 	// the newest finished job instead of merely the newest job.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/jobs?limit=100", nil)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return ""
+		return "", fmt.Errorf("job lookup returned %s", resp.Status)
 	}
 	var body struct {
 		Jobs []struct {
@@ -260,17 +266,17 @@ func discoverJobID(ctx context.Context, client *http.Client, base, token string)
 		} `json:"jobs"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
-		return ""
+		return "", fmt.Errorf("decode job lookup: %w", err)
 	}
 	for _, job := range body.Jobs {
 		if job.State == "queued" || job.State == "running" {
 			continue
 		}
 		if job.ID != "" {
-			return job.ID
+			return job.ID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func scenarioPaths(jobID string) []string {

@@ -1,8 +1,9 @@
 # 负载测试
 
 `console/backend/cmd/qubes-air-loadtest` 是面向 staging 的可重复只读负载工具，用真实
-Console 请求混合寻找延迟或吞吐拐点。它只发 `GET`，不修改数据；默认只允许回环地址，
-非回环目标必须用 `-confirm-target` 精确确认。
+Console 请求混合寻找延迟或吞吐拐点。它只发 `GET`，不修改数据；无论目标是回环地址
+（生产 Console 默认监听回环，也常经 `qvm-connect-tcp` 转发到本机）还是远端，都必须用
+`-confirm-target` 与 `-base-url` 完全一致地精确确认。
 
 ## 场景与预定义阈值
 
@@ -13,7 +14,7 @@ Console 请求混合寻找延迟或吞吐拐点。它只发 `GET`，不修改数
 | 思考时间 | `-think-time=50ms`，每个 worker 每次请求后等待；设为 0 可测纯饱和上限 |
 | 并发爬坡 | `-stages=1,4,8,16`，每级 `-stage-duration=15s`，总时长 60 秒；并发档位必须严格递增 |
 | 通过阈值 | `-max-p95=500ms`、`-max-error-rate=0.01`（1%）。运行前由参数固定，非 2xx（含 429/5xx）都算错误；不跟随重定向，3xx 计入错误 |
-| 拐点证据 | 首个超过 p95/错误率阈值的级别，或吞吐相对上一级增长不足 5% 的饱和平台 |
+| 拐点证据 | 首个超过 p95/错误率阈值的级别，或相对并发增幅吞吐增长不足 5%（并发增幅不足 1 倍时按比例缩小）的饱和平台 |
 
 每级输出请求数、RPS（按该级实际用时计算）、p95、错误数和错误率；命中阈值返回非零退出码，命中吞吐平台则停止
 继续爬坡并报告 `knee`。结果示例（实际日志请重定向到本机临时文件，不要提交）：
@@ -29,7 +30,8 @@ knee: concurrency=8 reason=p95 612ms > 500ms
 
 1. 使用隔离的 staging Console，不要使用生产数据库或真实基础设施凭据。
 2. 准备代表性数据集：至少 1 个 Zone、若干 Qube 和 1 个已结束且带日志的任务；没有任务时
-   工具跳过日志流并在输出中注明。
+   工具跳过日志流并在输出中注明。自动查询任务失败（超时、非 2xx 或响应无法解析）会直接
+   报错退出，不会伪装成“没有任务”继续给出 PASS。
 3. Console 默认限流为每客户端 20 次/秒、突发 40；staging 需要按场景调高限流，否则 429
    会被计入错误率。不要把限流值调高后的配置用于生产。
 4. 每次运行前从 staging 数据库快照恢复（或重建测试 Zone/Qube/任务），避免日志和审计
@@ -41,9 +43,10 @@ cd console/backend
 printf '%s' "$STAGING_TOKEN" > /tmp/console-token && chmod 600 /tmp/console-token
 go run ./cmd/qubes-air-loadtest \
   -base-url=http://127.0.0.1:8098 \
+  -confirm-target=http://127.0.0.1:8098 \
   -token-file=/tmp/console-token \
   -stages=1,4,8,16 -stage-duration=15s \
-  -max-p95=500ms -max-error-rate=0.01 | tee /tmp/loadtest-$(date +%s).log
+  -max-p95=500ms -max-error-rate=0.01 > "/tmp/loadtest-$(date +%s).log"
 ```
 
 ## 生成端不是瓶颈的验证
@@ -69,6 +72,6 @@ go test -race ./cmd/qubes-air-loadtest -run TestGeneratorNotBottleneck -v
 
 ## 生产授权边界
 
-工具默认拒绝非回环目标；必须显式传入与 `-base-url` 完全一致的 `-confirm-target` 才允许
-访问 staging 或生产地址，且场景始终只读。生产负载测试仍需先取得明确授权并完成影响面
+工具对任何目标（包括回环地址和经转发的生产 Console）都要求显式传入与 `-base-url`
+完全一致的 `-confirm-target` 才允许访问，且场景始终只读。生产负载测试仍需先取得明确授权并完成影响面
 评审（只读、低峰窗口、单机单令牌、停止条件已确认），不得仅凭本工具的标志绕过审批。

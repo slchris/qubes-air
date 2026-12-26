@@ -33,12 +33,15 @@ func TestValidateTarget(t *testing.T) {
 		confirm string
 		ok      bool
 	}{
-		{"loopback", "http://127.0.0.1:8098", "", true},
-		{"localhost", "https://localhost:9443", "", true},
+		{"loopback requires confirmation", "http://127.0.0.1:8098", "", false},
+		{"loopback with matching confirmation", "http://127.0.0.1:8098", "http://127.0.0.1:8098", true},
+		{"localhost requires confirmation", "https://localhost:9443", "", false},
 		{"remote requires confirmation", "https://staging.example.net", "", false},
 		{"remote with matching confirmation", "https://staging.example.net", "https://staging.example.net", true},
 		{"remote with wrong confirmation", "https://staging.example.net", "https://other.example.net", false},
 		{"credentials in URL", "https://user:pass@staging.example.net", "https://user:pass@staging.example.net", false},
+		{"fragment in URL", "http://127.0.0.1:8098/#dashboard", "http://127.0.0.1:8098/#dashboard", false},
+		{"query in URL", "http://127.0.0.1:8098/?x=1", "http://127.0.0.1:8098/?x=1", false},
 		{"bad scheme", "ftp://127.0.0.1", "", false},
 		{"missing host", "http://", "", false},
 	}
@@ -63,7 +66,7 @@ func TestParseStagesAndConfigValidation(t *testing.T) {
 		}
 	}
 	valid := config{
-		baseURL: "http://127.0.0.1:8098", tokenFile: "token",
+		baseURL: "http://127.0.0.1:8098", confirmTarget: "http://127.0.0.1:8098", tokenFile: "token",
 		stages: []int{1}, stageDuration: time.Second, requestTimeout: time.Second,
 		maxP95: time.Second, maxErrorRate: 0.01,
 	}
@@ -97,7 +100,10 @@ func TestDiscoverJobIDSkipsRunningJobs(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{Timeout: 2 * time.Second}
-	got := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	got, err := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	if err != nil {
+		t.Fatalf("discoverJobID error: %v", err)
+	}
 	if got != "job-done" {
 		t.Fatalf("discoverJobID = %q, want %q", got, "job-done")
 	}
@@ -316,7 +322,7 @@ func TestRunDoesNotFollowRedirects(t *testing.T) {
 	defer redirector.Close()
 
 	cfg := config{
-		baseURL: redirector.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		baseURL: redirector.URL, tokenFile: writeTokenFile(t), jobID: "job-1", stages: []int{1},
 		stageDuration: 100 * time.Millisecond, requestTimeout: 2 * time.Second,
 		maxP95: 5 * time.Second, maxErrorRate: 0,
 	}
