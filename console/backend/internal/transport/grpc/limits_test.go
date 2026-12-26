@@ -373,35 +373,36 @@ func TestTunnelStreamLimit(t *testing.T) {
 	assert.Zero(t, pendingBytes)
 }
 
-func TestCallContextDeadlineBounds(t *testing.T) {
+func TestCallContextBounds(t *testing.T) {
 	now := time.Now()
-	ctx, cancel := callContext(context.Background(), 0)
+	ctx, cancel := callContext(context.Background())
 	defer cancel()
 	dl, ok := ctx.Deadline()
 	require.True(t, ok)
 	assert.WithinDuration(t, now.Add(tunnelMaxCallDuration), dl, 2*time.Second)
+}
 
-	shortDeadline := now.Add(time.Second).UnixMilli()
-	shortCtx, shortCancel := callContext(context.Background(), shortDeadline)
-	defer shortCancel()
-	shortDL, ok := shortCtx.Deadline()
-	require.True(t, ok)
-	assert.WithinDuration(t, time.UnixMilli(shortDeadline), shortDL, 10*time.Millisecond)
-
-	longDeadline := now.Add(time.Hour).UnixMilli()
-	longCtx, longCancel := callContext(context.Background(), longDeadline)
-	defer longCancel()
-	longDL, ok := longCtx.Deadline()
-	require.True(t, ok)
-	assert.WithinDuration(t, now.Add(tunnelMaxCallDuration), longDL, 2*time.Second)
+func TestTunnelIgnoresPastCallerDeadline(t *testing.T) {
+	inv := &fakeInvoker{}
+	sess, stream := newLimitSession(t, context.Background(), inv, defaultTunnelLimits())
+	hdr := requestHeaderFrame("past-deadline", pb.Direction_LOCAL_TO_REMOTE, "qubesair.Ping", "relay", "remote-dev",
+		time.Now().Add(-time.Minute).UnixMilli())
+	require.NoError(t, sess.dispatch(hdr))
+	require.NoError(t, sess.dispatch(eosFrame("past-deadline", streamRequest)))
+	stream.waitFor(t, 3*time.Second, func(f *pb.Frame) bool {
+		return f.GetRequestId() == "past-deadline" && f.GetEos() != nil && f.GetEos().GetStreamId() == streamResponse
+	})
+	assert.Empty(t, frameErrorCode(stream.frames(), "past-deadline"))
+	sess.wg.Wait()
+	assert.Zero(t, activeCallCount(sess))
 }
 
 func TestTunnelCallTimeoutIsReportedPerRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
 	inv := &blockingInvoker{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	sess, stream := newLimitSession(t, context.Background(), inv, defaultTunnelLimits())
-	hdr := requestHeaderFrame("slow", pb.Direction_LOCAL_TO_REMOTE, "qubesair.Ping", "relay", "remote-dev",
-		time.Now().Add(80*time.Millisecond).UnixMilli())
-	require.NoError(t, sess.dispatch(hdr))
+	sess, stream := newLimitSession(t, ctx, inv, defaultTunnelLimits())
+	require.NoError(t, sess.dispatch(forwardHeader("slow", "qubesair.Ping")))
 	require.NoError(t, sess.dispatch(eosFrame("slow", streamRequest)))
 	stream.waitFor(t, 3*time.Second, func(f *pb.Frame) bool {
 		return f.GetRequestId() == "slow" && f.GetError() != nil
