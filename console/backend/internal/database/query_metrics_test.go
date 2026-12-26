@@ -344,7 +344,7 @@ func TestQueryMetricsCountsOnlyRealLockWaits(t *testing.T) {
 
 func TestNormalizeSQLQuotedIdentifiersAndSeparatedNumbers(t *testing.T) {
 	cases := map[string]string{
-		`SELECT "it's" FROM t WHERE x = 'secret'`: `SELECT "it's" FROM t WHERE x = ?`,
+		`SELECT "it's" FROM t WHERE x = 'secret'`: `SELECT ? FROM t WHERE x = ?`,
 		"SELECT `it's` FROM t WHERE x = 'secret'": "SELECT `it's` FROM t WHERE x = ?",
 		`SELECT [it's] FROM t WHERE x = 'secret'`: `SELECT [it's] FROM t WHERE x = ?`,
 		`SELECT 98_765_432 FROM t`:                `SELECT ? FROM t`,
@@ -730,4 +730,67 @@ func statementsOf(stats []QueryStat) []string {
 		out[i] = stats[i].Statement
 	}
 	return out
+}
+
+func TestNormalizeSQLRedactsDoubleQuotedValues(t *testing.T) {
+	got := normalizeSQL(`SELECT id FROM u WHERE phone = "13800138000"`)
+	assert.NotContains(t, got, "13800138000")
+	got = normalizeSQL(`INSERT INTO u (email) VALUES ("alice@example.org")`)
+	assert.NotContains(t, got, "alice@example.org")
+}
+
+func TestQueryMetricsRedactsDoubleQuotedDriverValues(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "double-quoted.db")
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(path, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO u (email) VALUES ("alice@example.org")`)
+	require.NoError(t, err)
+	var got string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT email FROM u WHERE email = "alice@example.org"`).Scan(&got))
+	assert.Equal(t, "alice@example.org", got)
+	for _, stat := range m.snapshot().Top {
+		assert.NotContains(t, stat.Statement, "alice@example.org")
+	}
+}
+
+func TestSplitSQLStatementsKeepsTriggerWithEndColumn(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "trigger-end.db")
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(path, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE w (id INTEGER PRIMARY KEY, end TEXT); CREATE TABLE l (v TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE TRIGGER tr AFTER INSERT ON w BEGIN INSERT INTO l (v) VALUES (NEW.end); END`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO w (id, end) VALUES (1, 'done')`)
+	require.NoError(t, err)
+	var v string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT v FROM l`).Scan(&v))
+	assert.Equal(t, "done", v)
+}
+
+func TestQueryMetricsMultiStatementExecSumsRowsAcrossWrites(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "multi-sum.db")
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(path, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE r (v TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO r VALUES ('a'),('b'),('c'); CREATE INDEX ri ON r(v)`)
+	require.NoError(t, err)
+
+	var stat *QueryStat
+	for i := range m.snapshot().Top {
+		if strings.HasPrefix(m.snapshot().Top[i].Statement, "INSERT INTO r") {
+			stat = &m.snapshot().Top[i]
+		}
+	}
+	require.NotNil(t, stat)
+	assert.Equal(t, int64(3), stat.Rows)
 }

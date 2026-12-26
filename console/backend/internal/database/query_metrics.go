@@ -81,10 +81,10 @@ func normalizeSQL(query string) string {
 		var end int
 		var replacement byte
 		switch {
-		case query[i] == '\'':
-			end, replacement = skipQuoted(query, i, '\''), '?'
-		case query[i] == '"' || query[i] == '`':
-			end = skipQuoted(query, i, query[i])
+		case query[i] == '\'' || query[i] == '"':
+			end, replacement = skipQuoted(query, i, query[i]), '?'
+		case query[i] == '`':
+			end = skipQuoted(query, i, '`')
 			b.WriteString(query[i:end])
 			lastSpace = false
 			i = end
@@ -259,6 +259,7 @@ type sqlStatementSplitter struct {
 	out            []string
 	start          int
 	word           strings.Builder
+	lastByte       byte
 	triggerWords   []string
 	triggerChecked bool
 	inTrigger      bool
@@ -272,7 +273,7 @@ func splitSQLStatements(query string) []string {
 	for i := 0; i < len(query); {
 		i = splitter.step(query, i)
 	}
-	splitter.flushWord()
+	splitter.flushWord(query, len(query))
 	if splitter.start < len(query) {
 		splitter.out = append(splitter.out, query[splitter.start:])
 	}
@@ -283,16 +284,18 @@ func (s *sqlStatementSplitter) step(query string, i int) int {
 	c := query[i]
 	switch {
 	case c == '\'' || c == '"' || c == '`':
-		s.flushWord()
+		s.flushWord(query, i)
+		s.lastByte = c
 		return skipQuoted(query, i, c)
 	case c == '[':
-		s.flushWord()
+		s.flushWord(query, i)
+		s.lastByte = c
 		return skipBracketIdentifier(query, i)
 	case hasSQLPrefix(query, i, "--"):
-		s.flushWord()
+		s.flushWord(query, i)
 		return skipLineComment(query, i)
 	case hasSQLPrefix(query, i, "/*"):
-		s.flushWord()
+		s.flushWord(query, i)
 		return skipBlockComment(query, i)
 	case isIdentifierByte(c):
 		s.word.WriteByte(c)
@@ -301,14 +304,18 @@ func (s *sqlStatementSplitter) step(query string, i int) int {
 		s.onSemicolon(query, i)
 		return i + 1
 	default:
-		s.flushWord()
+		s.flushWord(query, i)
+		if c > ' ' {
+			s.lastByte = c
+		}
 		return i + 1
 	}
 }
 
 func (s *sqlStatementSplitter) onSemicolon(query string, i int) {
-	s.flushWord()
+	s.flushWord(query, i)
 	if s.inTriggerBody {
+		s.lastByte = ';'
 		return
 	}
 	s.out = append(s.out, query[s.start:i])
@@ -319,9 +326,10 @@ func (s *sqlStatementSplitter) onSemicolon(query string, i int) {
 	s.inTriggerBody = false
 	s.caseDepth = 0
 	s.blockDepth = 0
+	s.lastByte = 0
 }
 
-func (s *sqlStatementSplitter) flushWord() {
+func (s *sqlStatementSplitter) flushWord(query string, pos int) {
 	if s.word.Len() == 0 {
 		return
 	}
@@ -329,7 +337,7 @@ func (s *sqlStatementSplitter) flushWord() {
 	s.word.Reset()
 	switch {
 	case s.inTriggerBody:
-		s.handleTriggerBodyWord(upper)
+		s.handleTriggerBodyWord(upper, query, pos)
 	case s.inTrigger:
 		if upper == "BEGIN" {
 			s.inTriggerBody = true
@@ -340,13 +348,16 @@ func (s *sqlStatementSplitter) flushWord() {
 	}
 }
 
-func (s *sqlStatementSplitter) handleTriggerBodyWord(word string) {
+func (s *sqlStatementSplitter) handleTriggerBodyWord(word, query string, pos int) {
 	switch word {
 	case "CASE":
 		s.caseDepth++
 	case "END":
 		if s.caseDepth > 0 {
 			s.caseDepth--
+			return
+		}
+		if s.lastByte == '.' || !endsTrigger(query, pos) {
 			return
 		}
 		if s.blockDepth > 0 {
@@ -357,6 +368,26 @@ func (s *sqlStatementSplitter) handleTriggerBodyWord(word string) {
 			}
 		}
 	}
+}
+
+func endsTrigger(query string, pos int) bool {
+	for pos < len(query) {
+		c := query[pos]
+		if c <= ' ' {
+			pos++
+			continue
+		}
+		if hasSQLPrefix(query, pos, "--") {
+			pos = skipLineComment(query, pos)
+			continue
+		}
+		if hasSQLPrefix(query, pos, "/*") {
+			pos = skipBlockComment(query, pos)
+			continue
+		}
+		return c == ';'
+	}
+	return true
 }
 
 func (s *sqlStatementSplitter) handleTriggerPrefixWord(word string) {
@@ -699,6 +730,7 @@ func (c *metricConn) ExecContext(ctx context.Context, query string, args []drive
 	statements := executableSQLStatements(query)
 	var (
 		res    driver.Result
+		rows   int64
 		waited bool
 		err    error
 	)
@@ -706,15 +738,17 @@ func (c *metricConn) ExecContext(ctx context.Context, query string, args []drive
 		res, waited, err = withBusyRetry(ctx, c.busyTimeout, func() (driver.Result, error) {
 			return e.ExecContext(ctx, query, args)
 		})
+		rows = rowsAffected(query, res)
 	} else {
-		res, waited, err = c.execStatements(ctx, statements, args)
+		res, rows, waited, err = c.execStatements(ctx, statements, args)
 	}
-	c.m.observeResult(query, time.Since(start), rowsAffected(query, res), err, waited)
+	c.m.observeResult(query, time.Since(start), rows, err, waited)
 	return res, err
 }
 
-func (c *metricConn) execStatements(ctx context.Context, statements []string, args []driver.NamedValue) (driver.Result, bool, error) {
+func (c *metricConn) execStatements(ctx context.Context, statements []string, args []driver.NamedValue) (driver.Result, int64, bool, error) {
 	last := driver.Result(nil)
+	var rows int64
 	waited := false
 	argStart := 0
 	for _, statement := range statements {
@@ -726,7 +760,7 @@ func (c *metricConn) execStatements(ctx context.Context, statements []string, ar
 		if len(args) == 0 {
 			e, ok := c.Conn.(driver.ExecerContext)
 			if !ok {
-				return nil, waited, driver.ErrSkip
+				return nil, rows, waited, driver.ErrSkip
 			}
 			res, stmtWaited, err = withBusyRetry(ctx, c.busyTimeout, func() (driver.Result, error) {
 				return e.ExecContext(ctx, statement, nil)
@@ -735,19 +769,19 @@ func (c *metricConn) execStatements(ctx context.Context, statements []string, ar
 			var stmt driver.Stmt
 			stmt, stmtWaited, err = c.prepareRaw(ctx, statement)
 			if err != nil {
-				return nil, waited || stmtWaited, err
+				return nil, rows, waited || stmtWaited, err
 			}
 			need := stmt.NumInput()
 			stmtArgs, argErr := statementArgs(args, argStart, need)
 			if argErr != nil {
 				_ = stmt.Close()
-				return nil, waited || stmtWaited, argErr
+				return nil, rows, waited || stmtWaited, argErr
 			}
 			argStart += need
 			se, ok := stmt.(driver.StmtExecContext)
 			if !ok {
 				_ = stmt.Close()
-				return nil, waited || stmtWaited, driver.ErrSkip
+				return nil, rows, waited || stmtWaited, driver.ErrSkip
 			}
 			var execWaited bool
 			res, execWaited, err = withBusyRetry(ctx, c.busyTimeout, func() (driver.Result, error) {
@@ -760,11 +794,12 @@ func (c *metricConn) execStatements(ctx context.Context, statements []string, ar
 			waited = true
 		}
 		if err != nil {
-			return nil, waited, err
+			return nil, rows, waited, err
 		}
+		rows += rowsAffected(statement, res)
 		last = res
 	}
-	return last, waited, nil
+	return last, rows, waited, nil
 }
 
 func statementArgs(args []driver.NamedValue, start, need int) ([]driver.NamedValue, error) {
