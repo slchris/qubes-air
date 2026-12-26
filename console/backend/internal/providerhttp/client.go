@@ -19,14 +19,25 @@ import (
 // goroutines, until the provider hung up.
 const IdleConnTimeout = 30 * time.Second
 
+// ParseEndpoint validates a provider endpoint URL and returns its host.
+//
+// It permits only HTTPS URLs with no credentials, query or fragment, matching
+// what NewClient enforces before attaching any credential.
+func ParseEndpoint(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(endpoint, "\r\n\t ") {
+		return "", errors.New("provider endpoint must be an HTTPS URL without credentials, query or fragment")
+	}
+	return u.Hostname(), nil
+}
+
 // NewClient validates the endpoint before any credentials can be sent. A
 // private CA replaces the system roots for this client; endpoint hostname and
 // server certificate purpose/validity checks remain mandatory.
 func NewClient(endpoint, caPEM string, timeout time.Duration) (*http.Client, error) {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(endpoint, "\r\n\t ") {
-		return nil, errors.New("provider endpoint must be an HTTPS URL without credentials, query or fragment")
+	if _, err := ParseEndpoint(endpoint); err != nil {
+		return nil, err
 	}
 	var roots *x509.CertPool
 	if caPEM != "" {

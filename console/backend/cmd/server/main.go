@@ -27,6 +27,7 @@ import (
 	"github.com/slchris/qubes-air/console/internal/database"
 	"github.com/slchris/qubes-air/console/internal/desktopaccess"
 	"github.com/slchris/qubes-air/console/internal/handler"
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/lockfile"
 	"github.com/slchris/qubes-air/console/internal/middleware"
 	"github.com/slchris/qubes-air/console/internal/models"
@@ -38,6 +39,7 @@ import (
 	"github.com/slchris/qubes-air/console/internal/service"
 	"github.com/slchris/qubes-air/console/internal/transport"
 	transportgrpc "github.com/slchris/qubes-air/console/internal/transport/grpc"
+	"github.com/slchris/qubes-air/console/internal/zoneendpoint"
 )
 
 const (
@@ -360,6 +362,11 @@ func initDependencies(cfg *config.Config) (*Dependencies, error) {
 	// registry exists, below.
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
+	allowedProxmoxHosts, err := hostallowlist.New(cfg.Orchestrator.ProxmoxAllowedHosts)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", zoneendpoint.ConfigKey, err)
+	}
+	warnUnlistedZoneEndpoints(zoneRepo, allowedProxmoxHosts)
 
 	// The keyring is validated in cfg.Validate() at load time, so a
 	// misconfigured key fails startup rather than silently falling back to the
@@ -374,18 +381,7 @@ func initDependencies(cfg *config.Config) (*Dependencies, error) {
 	agentCertRepo := repository.NewAgentCertRepository(db)
 	bootstrapTokenRepo := repository.NewBootstrapTokenRepository(db)
 	certIssuer := newCertIssuer(cfg, credentialRepo, agentCertRepo, bootstrapTokenRepo)
-	if ds := cfg.Orchestrator.AgentSnippetDatastore; ds != "" {
-		// Said at startup because the two delivery paths are invisible from the
-		// outside once running, and they fail in completely different places: a
-		// broken SSH upload fails the provision, a broken share fails the VM's boot.
-		log.Printf("pki: delivering agent identities through datastore %q on %s; "+
-			"the console references the snippet and needs no SSH to a node",
-			ds, cfg.Orchestrator.AgentIdentityDir)
-	}
-	if cfg.Orchestrator.AgentPackageURL == "" {
-		log.Printf("WARNING: orchestrator.agent_package_url is not set; " +
-			"new qubes will boot without an agent (set QUBES_AIR_AGENT_PACKAGE_URL and _SHA256)")
-	}
+	warnAgentDeliveryConfig(cfg.Orchestrator)
 
 	// The native provider executor is the default and only real orchestration
 	// path. The database (qube_infra) is the single source of truth for what
@@ -394,7 +390,8 @@ func initDependencies(cfg *config.Config) (*Dependencies, error) {
 	// adapter fails loudly instead of silently doing nothing.
 	qubeInfraRepo := repository.NewQubeInfraRepository(db)
 	providerRegistry := provider.NewRegistry()
-	if err := registerProxmoxAdapter(providerRegistry, zoneRepo, credentialRepo, certIssuer, cfg.Orchestrator); err != nil {
+	if err := registerProxmoxAdapter(providerRegistry, zoneRepo, credentialRepo, certIssuer,
+		cfg.Orchestrator, allowedProxmoxHosts); err != nil {
 		return nil, err
 	}
 	// Zone creation asks the same registry the executor dispatches through, so
@@ -403,14 +400,16 @@ func initDependencies(cfg *config.Config) (*Dependencies, error) {
 	// A zone's credential_id is checked against the operator's view of the
 	// store, so a zone can reference neither a missing row nor a console one.
 	credentialSvc := service.NewCredentialService(credentialRepo)
-	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, providerRegistry, service.WithCredentialRefs(credentialSvc))
+	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, providerRegistry,
+		service.WithCredentialRefs(credentialSvc),
+		service.WithProxmoxAllowedHosts(allowedProxmoxHosts))
 	exec := buildExecutor(cfg.Orchestrator, providerRegistry,
 		service.NewNativeQubeZoneResolver(qubeRepo, zoneRepo), qubeInfraRepo)
 
 	// One scheduler instance, shared by placement (qube service) and the
 	// capacity endpoint (zone handler).
 	clusterScheduler := service.NewClusterScheduler(zoneRepo,
-		service.NewZoneCredentialResolver(zoneRepo, credentialRepo))
+		service.NewZoneCredentialResolver(zoneRepo, credentialRepo, allowedProxmoxHosts))
 
 	// The prober dials each qube's OWN address. It is what makes agent health a
 	// per-qube fact; the global transport below is pinned to a single
@@ -956,6 +955,44 @@ func buildExecutor(
 	return native
 }
 
+// warnAgentDeliveryConfig reports the two agent-delivery settings that are
+// invisible from outside once the console is running.
+func warnAgentDeliveryConfig(cfg config.OrchestratorConfig) {
+	if ds := cfg.AgentSnippetDatastore; ds != "" {
+		// Said at startup because the two delivery paths are invisible from the
+		// outside once running, and they fail in completely different places: a
+		// broken SSH upload fails the provision, a broken share fails the VM's boot.
+		log.Printf("pki: delivering agent identities through datastore %q on %s; "+
+			"the console references the snippet and needs no SSH to a node",
+			ds, cfg.AgentIdentityDir)
+	}
+	if cfg.AgentPackageURL == "" {
+		log.Printf("WARNING: orchestrator.agent_package_url is not set; " +
+			"new qubes will boot without an agent (set QUBES_AIR_AGENT_PACKAGE_URL and _SHA256)")
+	}
+}
+
+// warnUnlistedZoneEndpoints names every stored Proxmox zone whose endpoint is
+// not permitted by the configured allowlist. These rows are refused by the
+// credential resolver; logging them at startup tells the operator which zones
+// to fix before the allowlist is populated.
+func warnUnlistedZoneEndpoints(zoneRepo repository.ZoneRepository, allowed *hostallowlist.Allowlist) {
+	zones, err := zoneRepo.List(context.Background(), repository.DefaultZoneListOptions())
+	if err != nil {
+		log.Printf("zones: could not check Proxmox endpoints against %s: %v", zoneendpoint.ConfigKey, err)
+		return
+	}
+	for _, zone := range zones {
+		if zone.Type != models.ZoneTypeProxmox {
+			continue
+		}
+		if err := zoneendpoint.Validate(zone.Config.Endpoint, allowed); err != nil {
+			log.Printf("WARNING: zone %q (%s) endpoint %q is not permitted: %v",
+				zone.Name, zone.ID, zone.Config.Endpoint, err)
+		}
+	}
+}
+
 // registerProxmoxAdapter wires the Proxmox provider adapter.
 //
 // Zone credentials are decrypted from the store on every call, and the SSH key
@@ -968,8 +1005,9 @@ func registerProxmoxAdapter(
 	credentialRepo *repository.CredentialRepository,
 	identities proxmox.IdentityResolver,
 	cfg config.OrchestratorConfig,
+	allowedHosts *hostallowlist.Allowlist,
 ) error {
-	credentials := service.NewZoneCredentialResolver(zoneRepo, credentialRepo)
+	credentials := service.NewZoneCredentialResolver(zoneRepo, credentialRepo, allowedHosts)
 	ctor := func(ctx context.Context, zone *models.Zone) (provider.Adapter, error) {
 		creds, err := credentials(ctx, zone.ID)
 		if err != nil {

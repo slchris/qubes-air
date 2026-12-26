@@ -12,11 +12,13 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/keyring"
 	"github.com/slchris/qubes-air/console/internal/middleware"
 	"github.com/slchris/qubes-air/console/internal/netguard"
 	"github.com/slchris/qubes-air/console/internal/pki"
 	"github.com/slchris/qubes-air/console/internal/qrexec"
+	"github.com/slchris/qubes-air/console/internal/zoneendpoint"
 	"gopkg.in/yaml.v3"
 )
 
@@ -151,6 +153,14 @@ type OrchestratorConfig struct {
 	// AgentListen is the address the remote agent binds on (default 0.0.0.0:8443).
 	// Env: QUBES_AIR_AGENT_LISTEN.
 	AgentListen string `yaml:"agent_listen"`
+	// ProxmoxAllowedHosts lists the DNS hostnames, literal IP addresses and
+	// CIDR networks this console may send Proxmox credentials to. Private
+	// networks are permitted only when named here. An empty list permits no
+	// Proxmox endpoint at all, so an upgrade must populate this before zones
+	// can resolve credentials. A CIDR matches only an endpoint written as a
+	// literal IP; hostnames must be listed individually.
+	// Env: QUBES_AIR_PROXMOX_ALLOWED_HOSTS (comma-separated).
+	ProxmoxAllowedHosts []string `yaml:"proxmox_allowed_hosts"`
 	// ProxmoxSSHKeyFile is the private key the console uses to SSH into PVE
 	// nodes, and ProxmoxSSHUsername the login (default "root").
 	//
@@ -912,6 +922,9 @@ func (c *Config) loadOrchestratorEnv() {
 	if v := os.Getenv("QUBES_AIR_PROXMOX_SSH_KNOWN_HOSTS_FILE"); v != "" {
 		c.Orchestrator.ProxmoxSSHKnownHostsFile = v
 	}
+	if v := os.Getenv(zoneendpoint.EnvKey); v != "" {
+		c.Orchestrator.ProxmoxAllowedHosts = splitCSV(v)
+	}
 	if v := os.Getenv("QUBES_AIR_PROXMOX_SSH_KEY_FILE"); v != "" {
 		c.Orchestrator.ProxmoxSSHKeyFile = v
 	}
@@ -1158,6 +1171,9 @@ func (c *Config) Validate() error {
 	// tool installed; a zone with no registered adapter fails loudly at
 	// operation time.
 
+	if err := c.validateProxmoxAllowedHosts(); err != nil {
+		return err
+	}
 	if err := c.validateAgentArtifacts(); err != nil {
 		return err
 	}
@@ -1182,6 +1198,16 @@ func (p PprofConfig) Validate() error {
 		if ip := net.ParseIP(p.Host); ip == nil || !ip.IsLoopback() {
 			return fmt.Errorf("server.pprof.host must be a loopback address, got %q", p.Host)
 		}
+	}
+	return nil
+}
+
+// validateProxmoxAllowedHosts rejects an entry with an impossible shape at
+// startup rather than silently never matching a zone endpoint. An empty list
+// is valid and denies every Proxmox endpoint.
+func (c *Config) validateProxmoxAllowedHosts() error {
+	if _, err := hostallowlist.New(c.Orchestrator.ProxmoxAllowedHosts); err != nil {
+		return fmt.Errorf("%s: %w", zoneendpoint.ConfigKey, err)
 	}
 	return nil
 }

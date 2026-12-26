@@ -130,6 +130,7 @@
 | UD-8c | 默认 cloud-init snippet datastore | `local` | `internal/provider/proxmox/adapter.go:77` |
 | UD-8d | provider HTTP 客户端的空闲连接超时 | **30s**（Proxmox 适配器与调度器共用；此前为 0，即空闲 keep-alive 连接一直保留到 provider 断开） | `internal/providerhttp/client.go:20`（`IdleConnTimeout`） |
 | UD-8e | compute 正常关机预算 | guest **60s**，Console 关机等待与复核合计 **90s**；更短调用方 deadline 优先，`forceStop=0`，无硬停回退；仅非 HA VM | `internal/provider/proxmox/shutdown.go`（`guestShutdownSeconds`、`computeShutdownWait`） |
+| UD-8f | Proxmox endpoint 凭据目的地白名单 | **默认空 = 拒绝所有 Proxmox endpoint**；配置 `orchestrator.proxmox_allowed_hosts` 或 env `QUBES_AIR_PROXMOX_ALLOWED_HOSTS`（逗号分隔）。条目为 DNS 主机名、字面 IP 或 CIDR 网段；私网须显式列出，CIDR 只匹配直接写 IP 的 endpoint，主机名逐个列出。创建/更新 Zone 时校验 HTTPS/无用户名、query、fragment/主机在名单，凭据解析器在读取 secret 前再校验；空名单拒绝全部。启动日志列出不在名单里的已有 Zone | `internal/config/config.go`（`OrchestratorConfig.ProxmoxAllowedHosts`、`validateProxmoxAllowedHosts`）、`internal/hostallowlist/allowlist.go`、`internal/zoneendpoint/zoneendpoint.go`、`internal/service/zone_service.go`（`validateProxmoxEndpoint`）、`internal/service/scheduling.go`（`NewZoneCredentialResolver`）、`cmd/server/main.go`（`warnUnlistedZoneEndpoints`） |
 
 ### 1.5 MCP 接入
 

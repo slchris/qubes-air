@@ -15,6 +15,7 @@
 #   QUBES_AIR_CORS_ORIGINS  -> cors.allowed_origins (comma-separated)
 #   QUBES_AIR_ENCRYPTION_KEY-> security.encryption_key
 #   QUBES_AIR_API_TOKEN     -> auth.api_token
+#   QUBES_AIR_PROXMOX_ALLOWED_HOSTS -> orchestrator.proxmox_allowed_hosts (comma-separated)
 
 server:
   # Listen host (0.0.0.0 for all interfaces)
@@ -78,3 +79,11 @@ notifications:
   # Exact HTTPS hostnames allowed for alert webhooks configured in Settings.
   # Use hostname:port to allow a non-default port. Leave empty to disable delivery.
   webhook_allowed_hosts: []
+
+orchestrator:
+  # Exact Proxmox hostnames, literal IP addresses or CIDR networks this console
+  # may send credentials to. Private addresses are allowed only when listed
+  # here. A CIDR matches only an endpoint written as a literal IP; hostnames
+  # must be listed individually. Empty denies every Proxmox endpoint, so fill
+  # this before upgrading an existing deployment.
+  proxmox_allowed_hosts: []
