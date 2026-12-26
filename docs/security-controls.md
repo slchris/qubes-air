@@ -11,10 +11,11 @@ Relay/Console 角色。角色校验不依赖 CertRegistry 是否存在。Console
 
 动数据盘密钥与首次身份的服务还要求专用的 console 身份：`qubesair.UnlockData` /
 `RekeyData` 只对 CN 为 `console-unlock`、`qubesair.BeginBootstrap` / `CompleteBootstrap` 只对
-`console-bootstrap` 的 console 角色证书执行；其它 CA 签发的 Relay/Console 证书（探测、续期、
+`console-bootstrap` 的 console 角色证书执行；其它由该 CA 签发的 Relay/Console 证书（探测、续期、
 relay-call）在进入 invoker 前被拒。剩下的边界：检查按角色和 CN 判定、不绑定具体 qube，持有
 `console-bootstrap` 证书的调用方仍可对任意未 bootstrap 的 agent 发起调用并占用其最多 4 个
-pending 名额；其它 CA 签发的 Relay/Console 证书仍能完成 TLS 握手，拒绝发生在服务分发而不是握手。
+pending 名额；Agent 角色证书在握手阶段即因角色不符被拒，同 CA 签发的其它 Relay/Console 证书
+仍能完成 TLS 握手，拒绝发生在服务分发而不是握手。
 
 桌面 service `qubesair.StreamDesktop`（`transport/grpc` 的 `DesktopStreamService`）同样
 按身份开放：Relay 角色照旧可以打开（操作者自己的 GUI 通道，由本地 dom0 policy 把关）；console

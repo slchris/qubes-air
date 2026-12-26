@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -195,11 +196,36 @@ func TestPrivilegedServiceOverMTLSNeedsTheDedicatedIdentity(t *testing.T) {
 	assert.Equal(t, []string{unlockDataService}, invoker.ran())
 }
 
+// clientCertForSigning issues a short-lived client certificate for cn and, when
+// role is not empty, replaces its role URI before re-signing it with ca. Tests
+// use it to present an identity with the right common name but the wrong role
+// over a real mTLS tunnel.
+func clientCertForSigning(t *testing.T, ca *pki.CA, cn, role string) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	bundle, err := ca.IssueAgentCert(cn, time.Hour)
+	require.NoError(t, err)
+	pair, err := tls.X509KeyPair([]byte(bundle.CertPEM), []byte(bundle.KeyPEM))
+	require.NoError(t, err)
+	if role != "" {
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		require.NoError(t, err)
+		leaf.URIs = []*url.URL{{Scheme: "spiffe", Host: "qubes-air", Path: "/role/" + role}}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, ca.Cert, leaf.PublicKey, ca.Key)
+		require.NoError(t, err)
+		pair.Certificate = [][]byte{der}
+		pair.Leaf = nil
+	}
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM([]byte(bundle.CAPEM)))
+	return pair, pool
+}
+
 // Only the console identity minted for bootstrap may run the two bootstrap
 // services over a real mTLS tunnel. An agent certificate cannot even open a
-// client tunnel; a relay and a console certificate with another common name
-// open one but are refused before the invoker sees the call. The dedicated
-// console-bootstrap certificate reaches the invoker normally.
+// client tunnel; a relay, a console certificate with another common name and a
+// certificate with the right name but the relay role open one but are refused
+// before the invoker sees the call. The dedicated console-bootstrap certificate
+// reaches the invoker normally.
 func TestOnlyConsoleBootstrapCanCallBootstrapOverMTLS(t *testing.T) {
 	ca, err := pki.NewCA("qubes-air-console", 0)
 	require.NoError(t, err)
@@ -233,13 +259,8 @@ func TestOnlyConsoleBootstrapCanCallBootstrapOverMTLS(t *testing.T) {
 	require.Error(t, err, "an agent certificate must not open a client tunnel to an agent")
 	require.Empty(t, invoker.ran())
 
-	call := func(cn, service string) ([]byte, error) {
-		bundle, err := ca.IssueAgentCert(cn, time.Hour)
-		require.NoError(t, err)
-		pair, err := tls.X509KeyPair([]byte(bundle.CertPEM), []byte(bundle.KeyPEM))
-		require.NoError(t, err)
-		pool := x509.NewCertPool()
-		require.True(t, pool.AppendCertsFromPEM([]byte(bundle.CAPEM)))
+	call := func(cn, role, service string) ([]byte, error) {
+		pair, pool := clientCertForSigning(t, ca, cn, role)
 		cli := NewClient(ClientConfig{
 			RemoteEndpoint: addr, RelayName: cn, RemoteName: "remote-dev",
 			TLS: &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS13},
@@ -251,13 +272,14 @@ func TestOnlyConsoleBootstrapCanCallBootstrapOverMTLS(t *testing.T) {
 	}
 
 	bootstrapServices := []string{agent.ServiceBeginBootstrap, agent.ServiceCompleteBootstrap}
-	for _, caller := range []struct{ name, cn string }{
-		{name: "relay", cn: pki.RelayCommonName("relay-dom0")},
+	for _, caller := range []struct{ name, cn, role string }{
+		{name: "relay", cn: pki.RelayCommonName("dom0")},
 		{name: "other console identity", cn: "console-probe"},
+		{name: "right name with the relay role", cn: pki.ConsoleBootstrapCN, role: string(pki.RoleRelay)},
 	} {
 		for _, service := range bootstrapServices {
 			t.Run(caller.name+"/"+service, func(t *testing.T) {
-				_, err := call(caller.cn, service)
+				_, err := call(caller.cn, caller.role, service)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "restricted to the "+pki.ConsoleBootstrapCN)
 				assert.Empty(t, invoker.ran(), "no refused bootstrap call may reach the invoker")
@@ -267,7 +289,7 @@ func TestOnlyConsoleBootstrapCanCallBootstrapOverMTLS(t *testing.T) {
 
 	for _, service := range bootstrapServices {
 		t.Run(pki.ConsoleBootstrapCN+"/"+service, func(t *testing.T) {
-			out, err := call(pki.ConsoleBootstrapCN, service)
+			out, err := call(pki.ConsoleBootstrapCN, "", service)
 			require.NoError(t, err)
 			assert.Equal(t, "ran "+service, string(out))
 		})
