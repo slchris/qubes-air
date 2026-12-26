@@ -31,6 +31,11 @@ services:
       - devdata:/data
     environment:
       QUBES_AIR_HOST: 0.0.0.0
+      # Container networking needs a non-loopback listener; the console refuses
+      # that unless the three hardening controls (token, real key, restricted
+      # CORS) or this explicit dev-only switch are set. Never use it for a
+      # deployment — the throwaway dev credentials above only belong here.
+      QUBES_AIR_ALLOW_INSECURE_BIND: "true"
       QUBES_AIR_PORT: "8080"
       QUBES_AIR_DATABASE_DSN: /data/dev.db
       # Dev-only credentials. The 32-byte key is what the console validates at

@@ -30,8 +30,10 @@ docker compose up
    make release-agent VERSION=<version>
    ```
 
-4. 部署或升级控制台。生产环境至少要设置 API token、32 字节加密密钥、受限 CORS，且不能
-   复用 `docker-compose.yml` 的开发值。
+4. 部署或升级控制台。默认只监听 `127.0.0.1:8080`；监听其他地址时，没有 API token、
+   仍使用内置开发加密密钥或 CORS 为 `*`，三者任一未满足都会拒绝启动（`allow_insecure_bind` /
+   `QUBES_AIR_ALLOW_INSECURE_BIND` 只供一次性本地开发）。生产环境至少要设置 API token、
+   32 字节加密密钥、受限 CORS，且不能复用 `docker-compose.yml` 的开发值。
    启用真实编排前，配置 guest 可达的 `QUBES_AIR_AGENT_REVOCATION_URL`；使用 SSH snippet
    上传时配置已核验的 known_hosts，私有 PVE CA 通过 Zone `config.proxmox.ca_pem` 提供。
    具体要求见[安全控制](security-controls.md)。
