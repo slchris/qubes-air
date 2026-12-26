@@ -2,7 +2,9 @@
 
 `console/backend/cmd/qubes-air-loadtest` 是面向 staging 的可重复只读负载工具，用真实
 Console 请求混合寻找延迟或吞吐拐点。它只发 `GET`，不修改数据；默认只允许回环地址，
-非回环目标必须用 `-confirm-target` 精确确认。
+但生产默认地址 `127.0.0.1:8080`（以及同端口的其他回环主机）和非回环目标都必须用
+`-confirm-target` 精确确认。目标必须是 origin（scheme、host 和可选端口），不能带路径、
+查询或片段。
 
 ## 场景与预定义阈值
 
@@ -13,7 +15,7 @@ Console 请求混合寻找延迟或吞吐拐点。它只发 `GET`，不修改数
 | 思考时间 | `-think-time=50ms`，每个 worker 每次请求后等待；设为 0 可测纯饱和上限 |
 | 并发爬坡 | `-stages=1,4,8,16`，每级 `-stage-duration=15s`，总时长 60 秒；并发档位必须严格递增 |
 | 通过阈值 | `-max-p95=500ms`、`-max-error-rate=0.01`（1%）。运行前由参数固定，非 2xx（含 429/5xx）都算错误；不跟随重定向，3xx 计入错误 |
-| 拐点证据 | 首个超过 p95/错误率阈值的级别，或吞吐相对上一级增长不足 5% 的饱和平台 |
+| 拐点证据 | 首个超过 p95/错误率阈值的级别，或吞吐相对上一级增长不足 5% 且每并发吞吐下降超过 10% 的饱和平台 |
 
 每级输出请求数、RPS（按该级实际用时计算）、p95、错误数和错误率；命中阈值返回非零退出码，命中吞吐平台则停止
 继续爬坡并报告 `knee`。结果示例（实际日志请重定向到本机临时文件，不要提交）：
@@ -37,6 +39,7 @@ knee: concurrency=8 reason=p95 612ms > 500ms
 5. 令牌写入权限为 `0600` 的文件，用 `-token-file` 传入，不要放在命令行参数或提交到仓库。
 
 ```bash
+set -o pipefail
 cd console/backend
 printf '%s' "$STAGING_TOKEN" > /tmp/console-token && chmod 600 /tmp/console-token
 go run ./cmd/qubes-air-loadtest \
@@ -69,6 +72,7 @@ go test -race ./cmd/qubes-air-loadtest -run TestGeneratorNotBottleneck -v
 
 ## 生产授权边界
 
-工具默认拒绝非回环目标；必须显式传入与 `-base-url` 完全一致的 `-confirm-target` 才允许
-访问 staging 或生产地址，且场景始终只读。生产负载测试仍需先取得明确授权并完成影响面
-评审（只读、低峰窗口、单机单令牌、停止条件已确认），不得仅凭本工具的标志绕过审批。
+工具默认拒绝非回环目标和生产默认回环地址 `127.0.0.1:8080`；必须显式传入与 `-base-url`
+完全一致的 `-confirm-target` 才允许访问这些地址（staging 默认的 `127.0.0.1:8098` 等
+其他回环地址除外），且场景始终只读。生产负载测试仍需先取得明确授权并完成影响面评审
+（只读、低峰窗口、单机单令牌、停止条件已确认），不得仅凭本工具的标志绕过审批。

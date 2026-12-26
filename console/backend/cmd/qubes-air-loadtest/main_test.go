@@ -52,6 +52,84 @@ func TestValidateTarget(t *testing.T) {
 	}
 }
 
+func TestValidateTargetRequiresConfirmationForProductionLoopback(t *testing.T) {
+	if _, err := parseFlags([]string{"-token-file=token", "-base-url=http://127.0.0.1:8080"}); err == nil {
+		t.Fatal("the production default address 127.0.0.1:8080 is accepted without confirmation")
+	}
+	if _, err := parseFlags([]string{
+		"-token-file=token",
+		"-base-url=http://127.0.0.1:8080",
+		"-confirm-target=http://127.0.0.1:8080",
+	}); err != nil {
+		t.Fatalf("confirmed production default address rejected: %v", err)
+	}
+}
+
+func TestValidateTargetRejectsPathQueryAndFragment(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:8098/qubes",
+		"http://127.0.0.1:8098/#/",
+		"http://127.0.0.1:8098/?page=1",
+		"http://127.0.0.1:8098/#zones",
+	} {
+		if _, err := parseFlags([]string{"-token-file=token", "-base-url=" + raw}); err == nil {
+			t.Errorf("parseFlags accepted base URL with path/query/fragment: %q", raw)
+		}
+	}
+	if _, err := parseFlags([]string{"-token-file=token", "-base-url=http://127.0.0.1:8098/"}); err != nil {
+		t.Fatalf("origin with trailing slash rejected: %v", err)
+	}
+}
+
+func TestRunDoesNotReportCloseStagesAsKnee(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"jobs":[]}`)
+	}))
+	defer srv.Close()
+	cfg := config{
+		baseURL: srv.URL, tokenFile: writeTokenFile(t), stages: []int{40, 41, 80},
+		stageDuration: 400 * time.Millisecond, thinkTime: 50 * time.Millisecond,
+		requestTimeout: 2 * time.Second, maxP95: 5 * time.Second, maxErrorRate: 0.01,
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), cfg, &out); err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	text := out.String()
+	if strings.Contains(text, "knee: concurrency=41") {
+		t.Fatalf("unsaturated server reported as saturated at stage 41:\n%s", text)
+	}
+	if !strings.Contains(text, "\n  80  ") {
+		t.Fatalf("stage 80 did not run after stage 41:\n%s", text)
+	}
+}
+
+func TestRunFailsWhenJobDiscoveryFails(t *testing.T) {
+	var jobs atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/jobs" && r.URL.Query().Get("limit") == "100" {
+			if jobs.Add(1) == 1 {
+				http.Error(w, "rate limited", http.StatusTooManyRequests)
+				return
+			}
+			_, _ = io.WriteString(w, `{"jobs":[{"id":"job-1","state":"succeeded"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	cfg := config{
+		baseURL: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		stageDuration: 300 * time.Millisecond, requestTimeout: 2 * time.Second,
+		maxP95: 5 * time.Second, maxErrorRate: 0.01,
+	}
+	var out bytes.Buffer
+	err := run(context.Background(), cfg, &out)
+	if err == nil {
+		t.Fatalf("failed job discovery was swallowed and run reported PASS:\n%s", out.String())
+	}
+}
+
 func TestParseStagesAndConfigValidation(t *testing.T) {
 	got, err := parseStages("1, 4,16")
 	if err != nil || len(got) != 3 || got[2] != 16 {
@@ -97,7 +175,10 @@ func TestDiscoverJobIDSkipsRunningJobs(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{Timeout: 2 * time.Second}
-	got := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	got, err := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	if err != nil {
+		t.Fatalf("discoverJobID: %v", err)
+	}
 	if got != "job-done" {
 		t.Fatalf("discoverJobID = %q, want %q", got, "job-done")
 	}
@@ -316,7 +397,7 @@ func TestRunDoesNotFollowRedirects(t *testing.T) {
 	defer redirector.Close()
 
 	cfg := config{
-		baseURL: redirector.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		baseURL: redirector.URL, tokenFile: writeTokenFile(t), jobID: "job-1", stages: []int{1},
 		stageDuration: 100 * time.Millisecond, requestTimeout: 2 * time.Second,
 		maxP95: 5 * time.Second, maxErrorRate: 0,
 	}
