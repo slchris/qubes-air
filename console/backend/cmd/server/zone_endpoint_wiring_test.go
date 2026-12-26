@@ -80,6 +80,25 @@ func TestWarnUnlistedZoneEndpointsNamesOnlyRefusedZones(t *testing.T) {
 	assert.NotContains(t, out, "zone-allowed")
 }
 
+func TestWarnUnlistedZoneEndpointsDoesNotBlameListForListedHost(t *testing.T) {
+	store := newCredentialStore(t)
+	storedProxmoxZone(t, store, "zone-probe", "http://pve.example.test:8006")
+	allowed, err := hostallowlist.New([]string{"pve.example.test"})
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+
+	warnUnlistedZoneEndpoints(store.zones, allowed)
+
+	out := buf.String()
+	assert.Contains(t, out, "zone-probe")
+	assert.NotContains(t, out, "endpoint pve.example.test:8006 is not permitted by "+zoneendpoint.ConfigKey)
+	assert.NotContains(t, out, "is not permitted by "+zoneendpoint.ConfigKey)
+}
+
 func TestWarnUnlistedZoneEndpointsChecksBeyondFirstPage(t *testing.T) {
 	store := newCredentialStore(t)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

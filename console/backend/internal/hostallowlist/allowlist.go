@@ -69,12 +69,25 @@ func validHostname(host string) bool {
 	if host == "" || len(host) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(host, ".") {
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
 		if !validHostnameLabel(label) {
 			return false
 		}
 	}
-	return true
+	// An all-numeric final label is not a valid DNS TLD; entries such as a
+	// mistyped "192.168.1.300" must fail parsing instead of becoming a
+	// hostname that can never match an endpoint.
+	return !allDigits(labels[len(labels)-1])
+}
+
+func allDigits(label string) bool {
+	for _, r := range label {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return label != ""
 }
 
 func validHostnameLabel(label string) bool {

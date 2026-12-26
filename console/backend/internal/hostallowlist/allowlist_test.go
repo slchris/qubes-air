@@ -88,6 +88,12 @@ func TestMappedIPv4IsNormalized(t *testing.T) {
 	require.False(t, list.AllowsHost("192.168.1.11"))
 }
 
+func TestNewRejectsMistypedIP(t *testing.T) {
+	if _, err := New([]string{"192.168.1.300"}); err == nil {
+		t.Error("192.168.1.300 was accepted as a hostname")
+	}
+}
+
 func TestAllowlistAcceptsUnderscoreHostname(t *testing.T) {
 	list, err := New([]string{"pve_1.lan"})
 	require.NoError(t, err)

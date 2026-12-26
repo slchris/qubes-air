@@ -991,7 +991,11 @@ func warnUnlistedZoneEndpoints(zoneRepo repository.ZoneRepository, allowed *host
 				continue
 			}
 			if err := zoneendpoint.Validate(zone.Config.Endpoint, allowed); err != nil {
-				logWarningUnlistedZone(zone)
+				if errors.Is(err, zoneendpoint.ErrHostNotAllowed) {
+					logWarningUnlistedZone(zone)
+				} else {
+					logWarningInvalidZoneEndpoint(zone, err)
+				}
 			}
 		}
 		if len(zones) < opts.Limit {
@@ -999,6 +1003,17 @@ func warnUnlistedZoneEndpoints(zoneRepo repository.ZoneRepository, allowed *host
 		}
 		opts.Offset += opts.Limit
 	}
+}
+
+func logWarningInvalidZoneEndpoint(zone *models.Zone, err error) {
+	hostPort := zoneEndpointHostPort(zone.Config.Endpoint)
+	if hostPort == "" {
+		log.Printf("WARNING: zone %q (%s) endpoint is invalid: %v",
+			zone.Name, zone.ID, err)
+		return
+	}
+	log.Printf("WARNING: zone %q (%s) endpoint %s is invalid: %v",
+		zone.Name, zone.ID, hostPort, err)
 }
 
 func logWarningUnlistedZone(zone *models.Zone) {
