@@ -139,6 +139,9 @@ const (
 	codeUnavailable = "UNAVAILABLE" // tunnel dropped / in-flight aborted
 	codeInternal    = "INTERNAL"    // unexpected error
 	codeInvalid     = "INVALID"     // malformed frame / bad name
+	// codeResourceExhausted: this request would exceed a per-tunnel limit.
+	// Only that request is refused; the tunnel stays usable.
+	codeResourceExhausted = "RESOURCE_EXHAUSTED"
 )
 
 // Stable CallError codes.
@@ -156,6 +159,8 @@ const (
 	CodeUnavailable = "UNAVAILABLE"
 	// CodeInternal: an unexpected failure.
 	CodeInternal = "INTERNAL"
+	// CodeResourceExhausted: the request exceeded a per-tunnel limit.
+	CodeResourceExhausted = "RESOURCE_EXHAUSTED"
 )
 
 // orUnknown renders an empty version as something readable in a log line.
