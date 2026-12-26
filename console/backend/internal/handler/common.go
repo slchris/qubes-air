@@ -28,14 +28,22 @@ func bindJSON(c *gin.Context, into any) error {
 	if c.Request.ContentLength > limit {
 		return &http.MaxBytesError{Limit: limit}
 	}
-	if err := c.ShouldBindJSON(into); err != nil {
-		return err
+	bindErr := c.ShouldBindJSON(into)
+	var maxErr *http.MaxBytesError
+	if errors.As(bindErr, &maxErr) {
+		return bindErr
 	}
-	if c.Request.Body == nil {
-		return nil
+	var drainErr error
+	if c.Request.Body != nil {
+		_, drainErr = io.Copy(io.Discard, c.Request.Body)
 	}
-	_, err := io.Copy(io.Discard, c.Request.Body)
-	return err
+	if errors.As(drainErr, &maxErr) {
+		return drainErr
+	}
+	if bindErr != nil {
+		return bindErr
+	}
+	return drainErr
 }
 
 // respondError sends a standardized error response.

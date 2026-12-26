@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -331,11 +332,24 @@ func secureGrantChannel(request *http.Request) bool {
 // decodeDesktopBody reads exactly one JSON object with only known fields,
 // within desktopAccessBodyLimit, and writes the refusal itself.
 func decodeDesktopBody(c *gin.Context, into any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, desktopAccessBodyLimit))
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(into)
+	limit := int64(desktopAccessBodyLimit)
+	if c.Request.ContentLength > limit {
+		respondDesktopRefusal(c, http.StatusRequestEntityTooLarge, "request body is too large")
+		return false
+	}
+	if c.Request.Body == nil {
+		respondDesktopRefusal(c, http.StatusBadRequest, "request body must be one JSON object with only the documented fields")
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
+	var decoder *json.Decoder
 	if err == nil {
-		err = ensureJSONEnd(decoder)
+		decoder = json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		err = decoder.Decode(into)
+		if err == nil {
+			err = ensureJSONEnd(decoder)
+		}
 	}
 	if err == nil {
 		return true

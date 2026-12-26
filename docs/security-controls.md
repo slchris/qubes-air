@@ -113,7 +113,8 @@ auth:
 
 - 白名单内对象的 `zones/:id`、`qubes/:id`（含 start/stop/release/purge）以及 job 详情/日志
   放行；其他 Zone 的对象与不存在的对象都返回 404，不泄露 ID 是否存在。
-- 创建 Qube 时请求体的 `zone_id` 必须在白名单内，否则 403；创建 Zone 是 fleet 操作。
+- 创建 Qube 时请求体的 `zone_id` 必须在白名单内，否则 403；请求体超过上限返回 413，不按越权处理；
+  创建 Zone 是 fleet 操作。
 - zone token 可以 `PUT /zones/:id` 改名称和放置默认值（node、datastore、模板、bridge），但不能改
   决定凭据发往何处的字段：`config.endpoint`、`config.proxmox.credential_id`、
   `config.proxmox.ca_pem`、`config.gcp.credential_id`、`config.gcp.identity_bucket`、
@@ -126,7 +127,8 @@ auth:
 - `credentials`、`infrastructure`、`settings`、`monitoring`、`billing`、`status`、`desktop-access` 和 job 汇总
   列表是 fleet 端点，zone token 一律 403（不做半真半假的过滤视图）。
 - `GET /zones` 与 `GET /qubes` 在查询层按白名单过滤，只返回可见对象。
-- 所属关系无法解析（数据库故障、body 不可解析或超限）时失败关闭，不回退为放行。
+- 所属关系无法解析（数据库故障或 body 不可解析）时失败关闭，不回退为放行；body 超过请求体上限
+  一概返回 413。
 - 审计记录 `subject` 与 `zone_scope`（`fleet`、ID 列表，未认证为 `none`，鉴权关闭为 `unrestricted`）；
   被拒绝的变更请求同样入库，见下文“Console API 审计”。
 - `GET /session` 对任何已认证 scope 开放，只返回凭据解析出的 `subject`、`scope` 与 `zones`
@@ -153,9 +155,9 @@ RequireControl → RequireZones（`cmd/server/main.go` 的 `apiMiddleware`）。
 - `outcome: denied`：认证失败（缺少、格式错误或未知的 Bearer，未知或过期的 session，登录
   token 错误）返回 401；只读 scope 发起变更请求返回 403；zone 判定拒绝返回 403 或 404。
   zone 判定对调用方回 404 以免泄露对象是否存在，审计里仍记为 `denied`。zone token 创建 Qube 时
-  请求体读不出、无法解析或超过上限，按失败关闭返回 403，同样记为 `denied`；所属关系查询出错
-  返回 500，记为 `error`。凭据 API 对控制台自有行的 404 和对保留命名空间的 403 同样记为
-  `denied`，见下文“Console API 凭据”。
+  请求体读不出或无法解析，按失败关闭返回 403，同样记为 `denied`；请求体超过上限返回 413，记为
+  `client_error`，不当作授权拒绝；所属关系查询出错返回 500，记为 `error`。凭据 API 对控制台自有行
+  的 404 和对保留命名空间的 403 同样记为 `denied`，见下文“Console API 凭据”。
 - 限流拒绝（429）记为 `client_error`，不记为 `denied`：节流不是授权判定，把它混进 `denied`
   会冲淡运维按 `denied` 排查越权的结果。`status: 429` 已足以区分。
 - 字段：`time`、`request_id`、`authenticated`、`auth_method`、`auth_disabled`、`subject`、`zone_scope`、`source`、`method`、

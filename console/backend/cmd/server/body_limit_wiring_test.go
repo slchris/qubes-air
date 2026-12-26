@@ -35,6 +35,8 @@ var jsonBodyRoutes = []struct {
 	{http.MethodPut, "/api/v1/credentials/cred-x"},
 }
 
+const bodyLimitZoneToken = "zone-op-token-0123456789abcdef0123456789"
+
 func newBodyLimitTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -44,6 +46,9 @@ func newBodyLimitTestRouter(t *testing.T) *gin.Engine {
 	cfg.Server.RateLimitBurst = 1000
 	cfg.Database.DSN = filepath.Join(t.TempDir(), "console.db")
 	cfg.Auth.APIToken = adminTokenValue
+	cfg.Auth.Tokens = []config.ScopedToken{
+		{Name: "zone-op", Token: bodyLimitZoneToken, Scope: "control", Zones: []string{"zone-a"}},
+	}
 
 	deps, err := initDependencies(cfg)
 	require.NoError(t, err)
@@ -71,6 +76,73 @@ func TestJSONBodyRoutesRejectOversizedBodies(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, req)
+				assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
+			})
+		}
+	}
+}
+
+func sendBodyLimitRequest(t *testing.T, router http.Handler, method, path, token, body string, chunked bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.RemoteAddr = "127.0.0.1:40000"
+	if chunked {
+		req.ContentLength = -1
+		req.TransferEncoding = []string{"chunked"}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func TestSmallInvalidJSONPrefixWithOversizedBodyRejected(t *testing.T) {
+	router := newBodyLimitTestRouter(t)
+	body := `{}` + strings.Repeat(" ", int(config.DefaultMaxBodyBytes)+10)
+	for _, path := range []string{"/api/v1/credentials", "/api/v1/zones", "/api/v1/qubes", "/api/v1/infrastructure"} {
+		for _, chunked := range []bool{false, true} {
+			name := path
+			if chunked {
+				name += " chunked"
+			}
+			t.Run(name, func(t *testing.T) {
+				w := sendBodyLimitRequest(t, router, http.MethodPost, path, adminTokenValue, body, chunked)
+				assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
+			})
+		}
+	}
+}
+
+func TestZoneTokenOversizedQubeCreateReturns413(t *testing.T) {
+	router := newBodyLimitTestRouter(t)
+	body := `{"name":"q","type":"app","zone_id":"zone-a"}` + strings.Repeat(" ", int(config.DefaultMaxBodyBytes)+10)
+	for _, chunked := range []bool{false, true} {
+		name := "declared"
+		if chunked {
+			name = "chunked"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := sendBodyLimitRequest(t, router, http.MethodPost, "/api/v1/qubes", bodyLimitZoneToken, body, chunked)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
+		})
+	}
+}
+
+func TestDesktopRoutesRejectOversizedTrailingJSON(t *testing.T) {
+	router := newBodyLimitTestRouter(t)
+	trailing := strings.Repeat("x", int(config.DefaultMaxBodyBytes)+10)
+	for _, tc := range []struct{ path, prefix string }{
+		{"/api/v1/qubes/qube-1/desktop-access", `{"operation":"frame"}`},
+		{"/api/v1/qubes/qube-1/desktop-frame", `{"grant":"x"}`},
+	} {
+		for _, chunked := range []bool{false, true} {
+			name := tc.path
+			if chunked {
+				name += " chunked"
+			}
+			t.Run(name, func(t *testing.T) {
+				w := sendBodyLimitRequest(t, router, http.MethodPost, tc.path, adminTokenValue, tc.prefix+trailing, chunked)
 				assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
 			})
 		}

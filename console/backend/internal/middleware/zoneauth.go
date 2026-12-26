@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -130,7 +131,14 @@ func allowZoneRoute(c *gin.Context, zones []string, route string) {
 func allowQubeRoute(c *gin.Context, resolver ObjectResolver, zones []string, route string) {
 	if route == "/api/v1/qubes" {
 		if c.Request.Method == http.MethodPost {
-			zoneID, ok := requestZoneID(c)
+			zoneID, ok, tooLarge := requestZoneID(c)
+			if tooLarge {
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{
+					"error": http.StatusText(http.StatusRequestEntityTooLarge),
+					"code":  http.StatusRequestEntityTooLarge,
+				})
+				return
+			}
 			if !ok || !zoneAllowed(zones, zoneID) {
 				forbiddenZone(c)
 				return
@@ -179,14 +187,27 @@ func zoneAllowed(zones []string, zoneID string) bool {
 
 // requestZoneID reads zone_id from a JSON request body and restores the body
 // for the handler. ok=false means the body could not be read or parsed; the
-// caller must refuse rather than assume a zone.
-func requestZoneID(c *gin.Context) (string, bool) {
+// caller must refuse rather than assume a zone. tooLarge reports a body over
+// the request limit, which must be answered as 413 instead of an authorization
+// refusal.
+func requestZoneID(c *gin.Context) (zoneID string, ok bool, tooLarge bool) {
 	if c.Request.Body == nil {
-		return "", false
+		return "", false, false
+	}
+	limit := BodyLimitBytes(c)
+	if c.Request.ContentLength > limit || c.Request.ContentLength > maxZoneProbeBytes {
+		return "", false, true
 	}
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxZoneProbeBytes+1))
-	if err != nil || len(body) > maxZoneProbeBytes {
-		return "", false
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return "", false, true
+		}
+		return "", false, false
+	}
+	if len(body) > maxZoneProbeBytes {
+		return "", false, true
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 
@@ -194,9 +215,9 @@ func requestZoneID(c *gin.Context) (string, bool) {
 		ZoneID string `json:"zone_id"`
 	}
 	if err := json.Unmarshal(body, &probe); err != nil {
-		return "", false
+		return "", false, false
 	}
-	return probe.ZoneID, true
+	return probe.ZoneID, true, false
 }
 
 func forbiddenZone(c *gin.Context) {
