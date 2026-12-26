@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,7 +78,7 @@ func parseFlags(args []string) (config, error) {
 	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 5*time.Second, "per-request timeout")
 	fs.DurationVar(&cfg.maxP95, "max-p95", 500*time.Millisecond, "failing p95 latency threshold")
 	fs.Float64Var(&cfg.maxErrorRate, "max-error-rate", 0.01, "failing error-rate threshold (0-1)")
-	fs.StringVar(&cfg.confirmTarget, "confirm-target", "", "exact -base-url required for non-loopback targets")
+	fs.StringVar(&cfg.confirmTarget, "confirm-target", "", "exact -base-url required before sending any load")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -106,7 +106,7 @@ func (c config) validate() error {
 	if c.maxP95 <= 0 {
 		return errors.New("-max-p95 must be positive")
 	}
-	if c.maxErrorRate < 0 || c.maxErrorRate > 1 {
+	if !(c.maxErrorRate >= 0 && c.maxErrorRate <= 1) {
 		return errors.New("-max-error-rate must be between 0 and 1")
 	}
 	return validateTarget(c.baseURL, c.confirmTarget)
@@ -150,21 +150,10 @@ func validateTarget(raw, confirm string) error {
 	if u.User != nil {
 		return errors.New("-base-url must not contain credentials")
 	}
-	if isLoopbackHost(u.Hostname()) {
-		return nil
-	}
 	if confirm != raw {
-		return fmt.Errorf("non-loopback target %q requires -confirm-target=%q (staging only; production needs explicit authorization)", raw, raw)
+		return fmt.Errorf("target %q requires -confirm-target=%q before sending load (loopback hosts can be production)", raw, raw)
 	}
 	return nil
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func readToken(path string) (string, error) {
@@ -203,7 +192,11 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	client := newHTTPClient(cfg.requestTimeout, maxConcurrency)
 	jobID := cfg.jobID
 	if jobID == "" {
-		jobID = discoverJobID(ctx, client, base, token)
+		discovered, err := discoverJobID(ctx, client, base, token)
+		if err != nil {
+			return err
+		}
+		jobID = discovered
 	}
 	paths := scenarioPaths(jobID)
 	fmt.Fprintf(out, "target: %s\n", base)
@@ -223,8 +216,8 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 			fmt.Fprintf(out, "knee: concurrency=%d reason=%s\n", r.concurrency, r.breach)
 			return fmt.Errorf("threshold failed at concurrency %d: %s", r.concurrency, r.breach)
 		}
-		if i > 0 && results[i-1].rps > 0 && r.rps < results[i-1].rps*1.05 {
-			fmt.Fprintf(out, "knee: concurrency=%d reason=throughput plateau (%.1f -> %.1f rps)\n",
+		if i > 0 && isThroughputPlateau(results[i-1], r) {
+			fmt.Fprintf(out, "knee: concurrency=%d reason=throughput plateau (%.1f -> %.1f rps; throughput per worker dropped over 5%%)\n",
 				r.concurrency, results[i-1].rps, r.rps)
 			fmt.Fprintln(out, "result: PASS")
 			return nil
@@ -235,23 +228,23 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	return nil
 }
 
-func discoverJobID(ctx context.Context, client *http.Client, base, token string) string {
+func discoverJobID(ctx context.Context, client *http.Client, base, token string) (string, error) {
 	// Log streaming for a queued or running job does not close until the job
 	// finishes, so every request would wait for the per-request timeout. Pick
 	// the newest finished job instead of merely the newest job.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/jobs?limit=100", nil)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("build job discovery request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("discover finished job: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return ""
+		return "", fmt.Errorf("discover finished job: unexpected HTTP status %d", resp.StatusCode)
 	}
 	var body struct {
 		Jobs []struct {
@@ -260,22 +253,32 @@ func discoverJobID(ctx context.Context, client *http.Client, base, token string)
 		} `json:"jobs"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
-		return ""
+		return "", fmt.Errorf("decode job list: %w", err)
 	}
 	for _, job := range body.Jobs {
 		if job.State == "queued" || job.State == "running" {
 			continue
 		}
 		if job.ID != "" {
-			return job.ID
+			return job.ID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
+
+func isThroughputPlateau(previous, current stageResult) bool {
+	if previous.rps <= 0 || previous.concurrency <= 0 {
+		return false
+	}
+	expected := previous.rps * float64(current.concurrency) / float64(previous.concurrency) * 0.95
+	return current.rps < expected
+}
+
+const sessionPath = "/api/v1/session"
 
 func scenarioPaths(jobID string) []string {
 	paths := []string{
-		"/api/v1/session",
+		sessionPath,
 		"/api/v1/zones",
 		"/api/v1/qubes?page_size=100",
 		"/api/v1/jobs?limit=100",
@@ -286,6 +289,30 @@ func scenarioPaths(jobID string) []string {
 		paths = append(paths, "/api/v1/jobs/"+url.PathEscape(jobID)+"/log/stream?offset=0")
 	}
 	return paths
+}
+
+const minThresholdSamples = 20
+
+type stageTally struct {
+	requests atomic.Int64
+	errors   atomic.Int64
+	slow     atomic.Int64
+}
+
+func (t *stageTally) breach(maxP95 time.Duration, maxErrorRate float64) string {
+	requests := t.requests.Load()
+	if requests < minThresholdSamples {
+		return ""
+	}
+	var breaches []string
+	if t.slow.Load() > requests/20 {
+		breaches = append(breaches, fmt.Sprintf("p95 > %s", maxP95))
+	}
+	errorRate := float64(t.errors.Load()) / float64(requests)
+	if errorRate > maxErrorRate {
+		breaches = append(breaches, fmt.Sprintf("error rate %.2f%% > %.2f%%", errorRate*100, maxErrorRate*100))
+	}
+	return strings.Join(breaches, "; ")
 }
 
 func runStage(
@@ -299,16 +326,27 @@ func runStage(
 ) stageResult {
 	started := time.Now()
 	deadline := started.Add(duration)
+	stageCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tally := &stageTally{}
 	results := make(chan workerResult, concurrency)
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
 		go func(offset int) {
 			defer wg.Done()
-			results <- runWorker(ctx, client, base, token, paths, offset, deadline, thinkTime)
+			results <- runWorker(stageCtx, client, base, token, paths, offset, deadline, thinkTime, maxP95, tally)
 		}(i)
 	}
+	monitorDone := make(chan struct{})
+	var violation string
+	go func() {
+		defer close(monitorDone)
+		violation = monitorStage(stageCtx, cancel, tally, maxP95, maxErrorRate)
+	}()
 	wg.Wait()
+	cancel()
+	<-monitorDone
 	elapsed := time.Since(started)
 	close(results)
 	r := stageResult{concurrency: concurrency}
@@ -334,7 +372,26 @@ func runStage(
 		breaches = append(breaches, fmt.Sprintf("error rate %.2f%% > %.2f%%", r.errorRate*100, maxErrorRate*100))
 	}
 	r.breach = strings.Join(breaches, "; ")
+	if r.breach == "" && violation != "" {
+		r.breach = violation
+	}
 	return r
+}
+
+func monitorStage(ctx context.Context, cancel context.CancelFunc, tally *stageTally, maxP95 time.Duration, maxErrorRate float64) string {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-ticker.C:
+			if reason := tally.breach(maxP95, maxErrorRate); reason != "" {
+				cancel()
+				return reason
+			}
+		}
+	}
 }
 
 func runWorker(
@@ -345,6 +402,8 @@ func runWorker(
 	offset int,
 	deadline time.Time,
 	thinkTime time.Duration,
+	maxP95 time.Duration,
+	tally *stageTally,
 ) workerResult {
 	var res workerResult
 	for seq := 0; ctx.Err() == nil && time.Now().Before(deadline); seq++ {
@@ -352,10 +411,16 @@ func runWorker(
 		target := base + path
 		start := time.Now()
 		ok := request(ctx, client, target, token, isLogStream(path))
-		res.latencies = append(res.latencies, time.Since(start))
+		latency := time.Since(start)
+		res.latencies = append(res.latencies, latency)
 		res.requests++
+		tally.requests.Add(1)
+		if latency > maxP95 {
+			tally.slow.Add(1)
+		}
 		if !ok {
 			res.errors++
+			tally.errors.Add(1)
 		}
 		if thinkTime > 0 {
 			timer := time.NewTimer(thinkTime)

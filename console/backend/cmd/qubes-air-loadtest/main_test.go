@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,8 +34,10 @@ func TestValidateTarget(t *testing.T) {
 		confirm string
 		ok      bool
 	}{
-		{"loopback", "http://127.0.0.1:8098", "", true},
-		{"localhost", "https://localhost:9443", "", true},
+		{"loopback requires confirmation", "http://127.0.0.1:8098", "", false},
+		{"loopback with matching confirmation", "http://127.0.0.1:8098", "http://127.0.0.1:8098", true},
+		{"localhost requires confirmation", "https://localhost:9443", "", false},
+		{"localhost with matching confirmation", "https://localhost:9443", "https://localhost:9443", true},
 		{"remote requires confirmation", "https://staging.example.net", "", false},
 		{"remote with matching confirmation", "https://staging.example.net", "https://staging.example.net", true},
 		{"remote with wrong confirmation", "https://staging.example.net", "https://other.example.net", false},
@@ -63,9 +66,9 @@ func TestParseStagesAndConfigValidation(t *testing.T) {
 		}
 	}
 	valid := config{
-		baseURL: "http://127.0.0.1:8098", tokenFile: "token",
-		stages: []int{1}, stageDuration: time.Second, requestTimeout: time.Second,
-		maxP95: time.Second, maxErrorRate: 0.01,
+		baseURL: "http://127.0.0.1:8098", confirmTarget: "http://127.0.0.1:8098",
+		tokenFile: "token", stages: []int{1}, stageDuration: time.Second,
+		requestTimeout: time.Second, maxP95: time.Second, maxErrorRate: 0.01,
 	}
 	if err := valid.validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
@@ -75,10 +78,12 @@ func TestParseStagesAndConfigValidation(t *testing.T) {
 	if err := missingToken.validate(); err == nil {
 		t.Fatal("config without token file accepted")
 	}
-	badRate := valid
-	badRate.maxErrorRate = 1.5
-	if err := badRate.validate(); err == nil {
-		t.Fatal("config with error rate > 1 accepted")
+	for _, bad := range []float64{1.5, -0.1, math.NaN(), math.Inf(1)} {
+		badRate := valid
+		badRate.maxErrorRate = bad
+		if err := badRate.validate(); err == nil {
+			t.Fatalf("config with max error rate %v accepted", bad)
+		}
 	}
 }
 
@@ -97,9 +102,41 @@ func TestDiscoverJobIDSkipsRunningJobs(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{Timeout: 2 * time.Second}
-	got := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	got, err := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	if err != nil {
+		t.Fatalf("discoverJobID error: %v", err)
+	}
 	if got != "job-done" {
 		t.Fatalf("discoverJobID = %q, want %q", got, "job-done")
+	}
+}
+
+func TestDiscoverJobIDReportsFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	if _, err := discoverJobID(context.Background(), client, srv.URL, "test-token"); err == nil {
+		t.Fatal("discoverJobID hid a non-200 response")
+	}
+}
+
+func TestRunFailsWhenDiscoveryFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	cfg := config{
+		baseURL: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		stageDuration: 100 * time.Millisecond, requestTimeout: 2 * time.Second,
+		maxP95: 5 * time.Second, maxErrorRate: 0,
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), cfg, &out); err == nil {
+		t.Fatalf("run silently treated a failed job lookup as no jobs:\n%s", out.String())
 	}
 }
 
@@ -140,7 +177,7 @@ func TestRunScenarioDiscoversJobAndPassesThresholds(t *testing.T) {
 	}
 	joined := strings.Join(seen, "\n")
 	for _, want := range []string{
-		"/api/v1/session", "/api/v1/zones", "/api/v1/qubes?page_size=100",
+		sessionPath, "/api/v1/zones", "/api/v1/qubes?page_size=100",
 		"/api/v1/monitoring", "/api/v1/monitoring/metrics",
 		"/api/v1/jobs/job-1/log/stream?offset=0",
 	} {
@@ -181,9 +218,9 @@ func TestGeneratorNotBottleneck(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := newHTTPClient(2*time.Second, 4)
 	r := runStage(context.Background(), client, srv.URL, "test-token",
-		[]string{"/api/v1/session"}, 4, 500*time.Millisecond, 0,
+		[]string{sessionPath}, 4, 500*time.Millisecond, 0,
 		5*time.Second, 0)
 	if r.requests == 0 || r.errors != 0 {
 		t.Fatalf("unexpected local result: %+v", r)
@@ -230,7 +267,7 @@ func TestRequestTreatsTruncatedBodyAsError(t *testing.T) {
 	defer srv.Close()
 
 	client := newHTTPClient(2*time.Second, 1)
-	if request(context.Background(), client, srv.URL+"/api/v1/session", "token", false) {
+	if request(context.Background(), client, srv.URL+sessionPath, "token", false) {
 		t.Fatal("truncated response body was reported as success")
 	}
 }
@@ -250,7 +287,7 @@ func TestRequestTreatsBodyReadTimeoutAsError(t *testing.T) {
 
 	client := newHTTPClient(100*time.Millisecond, 1)
 	start := time.Now()
-	if request(context.Background(), client, srv.URL+"/api/v1/session", "token", false) {
+	if request(context.Background(), client, srv.URL+sessionPath, "token", false) {
 		t.Fatal("timed-out response body was reported as success")
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -272,7 +309,7 @@ func TestRequestReadsFullBodyBeforeTiming(t *testing.T) {
 
 	client := newHTTPClient(2*time.Second, 1)
 	start := time.Now()
-	if !request(context.Background(), client, srv.URL+"/api/v1/session", "token", false) {
+	if !request(context.Background(), client, srv.URL+sessionPath, "token", false) {
 		t.Fatal("full response was reported as failure")
 	}
 	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
@@ -311,6 +348,10 @@ func TestRunDoesNotFollowRedirects(t *testing.T) {
 	defer target.Close()
 
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/jobs" && r.URL.Query().Get("limit") == "100" {
+			_, _ = io.WriteString(w, `{"jobs":[]}`)
+			return
+		}
 		http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
 	}))
 	defer redirector.Close()
@@ -339,13 +380,48 @@ func TestRunStageUsesActualElapsedForRPS(t *testing.T) {
 
 	client := newHTTPClient(2*time.Second, 1)
 	r := runStage(context.Background(), client, srv.URL, "token",
-		[]string{"/api/v1/session"}, 1, 50*time.Millisecond, 0,
+		[]string{sessionPath}, 1, 50*time.Millisecond, 0,
 		5*time.Second, 0)
 	if r.requests != 1 {
 		t.Fatalf("requests = %d, want 1", r.requests)
 	}
 	if r.rps <= 0 || r.rps >= 10 {
 		t.Fatalf("rps = %.2f, want computed from actual ~300ms elapsed (about 3.3)", r.rps)
+	}
+}
+
+func TestThroughputPlateauUsesPerWorkerRate(t *testing.T) {
+	previous := stageResult{concurrency: 40, rps: 1945}
+	closeStage := stageResult{concurrency: 41, rps: 2009}
+	if isThroughputPlateau(previous, closeStage) {
+		t.Fatal("linear scaling across close stages was reported as a plateau")
+	}
+	linearWide := stageResult{concurrency: 80, rps: 4000}
+	if isThroughputPlateau(previous, linearWide) {
+		t.Fatal("linear scaling across a wide stage was reported as a plateau")
+	}
+	saturated := stageResult{concurrency: 80, rps: 2100}
+	if !isThroughputPlateau(previous, saturated) {
+		t.Fatal("saturated throughput was not reported as a plateau")
+	}
+}
+
+func TestRunStageStopsWhenThresholdBreached(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "broken", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	client := newHTTPClient(2*time.Second, 16)
+	start := time.Now()
+	r := runStage(context.Background(), client, srv.URL, "token",
+		[]string{sessionPath}, 16, 4*time.Second, 0,
+		5*time.Second, 0)
+	if r.breach == "" {
+		t.Fatalf("threshold breach not reported: %+v", r)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("all requests failed, but stage kept running for %s (%d requests)", elapsed, r.requests)
 	}
 }
 
