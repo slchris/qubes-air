@@ -106,6 +106,18 @@ function eventName(name: unknown): string {
   return typeof name === 'string' && /^[a-z0-9_-]{1,32}$/i.test(name) ? name : 'other'
 }
 
+const INTERACTIVE_TAGS = new Set(['button', 'a', 'input', 'select', 'textarea', 'summary', 'label'])
+
+function inputElementLabel(node: unknown): string {
+  let current = node as { tagName?: unknown; parentElement?: unknown } | null | undefined
+  for (let depth = 0; depth < 8 && current && typeof current === 'object'; depth += 1) {
+    const tag = typeof current.tagName === 'string' ? current.tagName.toLowerCase() : ''
+    if (INTERACTIVE_TAGS.has(tag)) return elementLabel(current)
+    current = current.parentElement as typeof current
+  }
+  return elementLabel(node)
+}
+
 const capturedLabels = new WeakMap<object, string>()
 
 const INPUT_EVENT_TYPES = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup'] as const
@@ -342,7 +354,7 @@ export function initWebVitals(
   const recordInput = (event: Event): void => {
     const timeStamp = typeof event.timeStamp === 'number' ? event.timeStamp : Number.NaN
     if (!Number.isFinite(timeStamp)) return
-    recentInputs.push({ timeStamp, label: elementLabel(event.target) })
+    recentInputs.push({ timeStamp, label: inputElementLabel(event.target) })
     if (recentInputs.length > MAX_RECENT_INPUTS) {
       recentInputs.splice(0, recentInputs.length - MAX_RECENT_INPUTS)
     }

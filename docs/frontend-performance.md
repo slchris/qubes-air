@@ -22,10 +22,10 @@ LCP/CLS 由 `PerformanceObserver` 采集，INP 通过点击一次侧栏按钮（
 
 | 路由 | Initial JS raw (B) | Initial JS gzip (B) | 总传输 gzip (B) | LCP (ms) | INP (ms) | CLS |
 |---|---:|---:|---:|---:|---:|---:|
-| `/` | 159904 | 55090 | 64085 | 80 | 16 | 0 |
-| `/qubes` | 159904 | 55090 | 64085 | 68 | 16 | 0 |
-| `/monitoring` | 159904 | 55090 | 64085 | 64 | 16 | 0 |
-| `/jobs` | 159904 | 55090 | 64085 | 64 | 16 | 0 |
+| `/` | 160168 | 55193 | 64188 | 80 | 16 | 0 |
+| `/qubes` | 160168 | 55193 | 64188 | 68 | 16 | 0 |
+| `/monitoring` | 160168 | 55193 | 64188 | 64 | 16 | 0 |
+| `/jobs` | 160168 | 55193 | 64188 | 64 | 16 | 0 |
 
 - 总传输 gzip 包含上述 JS 和 8995 B gzip 的 CSS，不含 HTML；分 chunk 独立 gzip 后求和。
 - 包大小列已于 2026-12-27 加入 Web Vitals 归因代码后重新构建更新；LCP/INP/CLS 仍是上一轮
@@ -63,8 +63,8 @@ LCP/CLS 由 `PerformanceObserver` 采集，INP 通过点击一次侧栏按钮（
   事件名和计时数值。不采集元素文本、class、URL、query、hash 原值、cookie、token、
   `Authorization` 或其他请求头。初始化时在 `window` 捕获阶段监听
   `pointerdown`、`pointerup`、`click`、`keydown`、`keyup`，按 `event.timeStamp` 记录最近
-  50 条元素标签；收到性能记录时按 `startTime` 匹配，因此被自身点击处理函数移除的按钮仍能
-  归因到正确的标签和 `id`。
+  50 条元素标签；点到按钮内部的文字或图标时向上归因到该按钮。收到性能记录时按 `startTime`
+  匹配，因此被自身点击处理函数移除的按钮仍能归因到正确的标签和 `id`。
 - 每次文档加载生成一个随机 `pageLoadId`（UUID），不持久化、不跨加载拼接身份；hash 路由共享
   同一次加载的指标，route 取初始化时的落地路由。
 - 默认采样率 `0.1`（10%），在启动 observer 前按文档加载决定；`VITE_RUM_SAMPLE_RATE` 仅接受
@@ -82,10 +82,10 @@ LCP/CLS 由 `PerformanceObserver` 采集，INP 通过点击一次侧栏按钮（
 
 | 项目 | 预算 (B) | 当前 (B) |
 |---|---:|---:|
-| Initial JS gzip | 65536 | 55090 |
-| Initial JS raw | 184320 | 159904 |
+| Initial JS gzip | 65536 | 55193 |
+| Initial JS raw | 184320 | 160168 |
 | CSS gzip | 16384 | 8995 |
-| 总传输 gzip | 98304 | 64085 |
+| 总传输 gzip | 98304 | 64188 |
 
 超预算时脚本输出失败项并以非零退出；`vite.config.ts` 在 build 完成后调用它，
 `npm run build`、`make frontend-check` 与现有 CI Build/Release 流程因此都会拦截回归。

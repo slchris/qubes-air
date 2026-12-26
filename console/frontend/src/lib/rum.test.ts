@@ -406,6 +406,44 @@ describe('rum collection lifecycle', () => {
     )
   })
 
+  it('names a button when the click lands on a child that removes the button', () => {
+    const metrics = collectMetrics(window)
+    initWebVitals({ VITE_RUM_SAMPLE_RATE: '1' }, window)
+    document.body.innerHTML = '<button id="save"><span class="icon">+</span></button>'
+    const button = document.getElementById('save')!
+    const icon = button.querySelector('span')!
+    let clickStamp = 0
+    button.addEventListener('click', (event) => {
+      clickStamp = event.timeStamp
+      button.remove()
+    })
+    icon.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(button.isConnected).toBe(false)
+
+    FakePerformanceObserver.forType('event')!.emit([
+      {
+        entryType: 'event',
+        name: 'click',
+        interactionId: 43,
+        startTime: clickStamp,
+        duration: 120,
+        processingStart: clickStamp + 1,
+        processingEnd: clickStamp + 80,
+        target: null,
+      },
+    ])
+    window.dispatchEvent(new Event('pagehide'))
+
+    expect(metrics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'INP',
+          attribution: expect.objectContaining({ event: 'click', element: 'button#save' }),
+        }),
+      ]),
+    )
+  })
+
   it('does not emit CLS when layout-shift is unsupported', () => {
     FakePerformanceObserver.supportedEntryTypes = ['largest-contentful-paint', 'event', 'first-input']
     const { target } = fakeWindow()
