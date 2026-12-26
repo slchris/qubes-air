@@ -298,7 +298,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("grpc server: listen %q: %w", s.cfg.Listen, err)
 	}
 
-	gs := grpc.NewServer(grpc.Creds(credentials.NewTLS(s.cfg.TLS)))
+	gs := grpc.NewServer(grpc.Creds(credentials.NewTLS(s.cfg.TLS)), grpc.MaxRecvMsgSize(tunnelMaxMessageBytes))
 	pb.RegisterRelayTransportServer(gs, s)
 
 	s.mu.Lock()
@@ -411,28 +411,36 @@ func (s *Server) startReauthorization(ctx context.Context, cancel context.Cancel
 // for different request_ids interleave on the stream, so their bodies are
 // accumulated per id.
 type pendingRequest struct {
-	header *pb.RequestHeader
-	body   []byte
+	header   *pb.RequestHeader
+	body     []byte
+	rejected bool
 }
 
 // tunnelSession is the per-tunnel state the frame handlers share: the
-// serialized sender, the forward requests being accumulated, and the live
-// TCP-proxy streams. Separate from Server because it lives and dies with one
-// stream.
+// serialized sender, the forward requests being accumulated, the executing
+// calls, and the live TCP-proxy streams. Separate from Server because it lives
+// and dies with one stream.
 type tunnelSession struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	server *Server
 	send   func(*pb.Frame) error
+	limits tunnelLimits
 
-	// pendMu guards pend.
-	pendMu sync.Mutex
-	pend   map[string]*pendingRequest
+	// pendMu guards pend and pendingBytes.
+	pendMu       sync.Mutex
+	pend         map[string]*pendingRequest
+	pendingBytes int64
 
 	// streamMu guards streams: a stream's request bytes go straight to its
 	// socket, not into a buffer.
 	streamMu sync.Mutex
 	streams  map[string]*serverStream
+
+	// callMu guards activeCalls: forward calls whose request has completed and
+	// whose worker is still executing.
+	callMu      sync.Mutex
+	activeCalls map[string]struct{}
 
 	// wg tracks the in-flight forward workers so shutdown can wait for them.
 	wg sync.WaitGroup
@@ -443,11 +451,13 @@ type tunnelSession struct {
 func newTunnelSession(ctx context.Context, cancel context.CancelFunc, s *Server, stream grpc.BidiStreamingServer[pb.Frame, pb.Frame]) *tunnelSession {
 	var sendMu sync.Mutex
 	sess := &tunnelSession{
-		ctx:     ctx,
-		cancel:  cancel,
-		server:  s,
-		pend:    make(map[string]*pendingRequest),
-		streams: make(map[string]*serverStream),
+		ctx:         ctx,
+		cancel:      cancel,
+		server:      s,
+		limits:      defaultTunnelLimits(),
+		pend:        make(map[string]*pendingRequest),
+		streams:     make(map[string]*serverStream),
+		activeCalls: make(map[string]struct{}),
 	}
 	sess.send = func(f *pb.Frame) error {
 		sendMu.Lock()
@@ -457,20 +467,55 @@ func newTunnelSession(ctx context.Context, cancel context.CancelFunc, s *Server,
 	return sess
 }
 
-// shutdown cancels the tunnel context and waits for the in-flight forward
-// workers, so nothing keeps running after Tunnel returns.
+func (t *tunnelSession) effectiveLimits() tunnelLimits {
+	return t.limits.withDefaults()
+}
+
+// shutdown cancels the tunnel context, waits for the in-flight forward workers,
+// and clears the pending-request accounting so nothing survives the tunnel.
 func (t *tunnelSession) shutdown() {
 	t.cancel()
 	t.wg.Wait()
+	t.pendMu.Lock()
+	t.pend = make(map[string]*pendingRequest)
+	t.pendingBytes = 0
+	t.pendMu.Unlock()
+	t.callMu.Lock()
+	t.activeCalls = make(map[string]struct{})
+	t.callMu.Unlock()
 }
 
-// closeStreams closes every live TCP-proxy socket on the way out.
+// closeStreams closes every live TCP-proxy socket and drops its accounting on
+// the way out.
 func (t *tunnelSession) closeStreams() {
 	t.streamMu.Lock()
 	defer t.streamMu.Unlock()
-	for _, ss := range t.streams {
+	for reqID, ss := range t.streams {
 		_ = ss.conn.Close()
+		delete(t.streams, reqID)
 	}
+}
+
+// requestActive reports whether reqID is already buffered, streaming, or
+// executing on this tunnel. The caller serializes request headers, so a
+// check-then-add cannot race with another header.
+func (t *tunnelSession) requestActive(reqID string) bool {
+	t.pendMu.Lock()
+	_, pending := t.pend[reqID]
+	t.pendMu.Unlock()
+	if pending {
+		return true
+	}
+	t.streamMu.Lock()
+	_, streaming := t.streams[reqID]
+	t.streamMu.Unlock()
+	if streaming {
+		return true
+	}
+	t.callMu.Lock()
+	_, active := t.activeCalls[reqID]
+	t.callMu.Unlock()
+	return active
 }
 
 // handshake consumes the first frame and requires it to be a Handshake with a
@@ -556,10 +601,7 @@ func (t *tunnelSession) handleRequestHeader(frame *pb.Frame, k *pb.Frame_Request
 			t.openStream(reqID, k.RequestHeader.GetQrexecService())
 			return nil
 		}
-		// Forward call: begin accumulating its request body.
-		t.pendMu.Lock()
-		t.pend[reqID] = &pendingRequest{header: k.RequestHeader}
-		t.pendMu.Unlock()
+		return t.accumulateRequest(reqID, k.RequestHeader)
 	case pb.Direction_REMOTE_TO_LOCAL:
 		// Reverse call originated remotely (e.g. remote qube → local
 		// vault). The server does NOT authorize or execute it; it just
@@ -573,6 +615,26 @@ func (t *tunnelSession) handleRequestHeader(frame *pb.Frame, k *pb.Frame_Request
 			return err
 		}
 	}
+	return nil
+}
+
+// accumulateRequest starts buffering a forward request's body, rejecting a
+// duplicate id or a request that would exceed the per-tunnel pending cap.
+func (t *tunnelSession) accumulateRequest(reqID string, hdr *pb.RequestHeader) error {
+	if t.requestActive(reqID) {
+		return t.send(errorFrame(reqID, codeInvalid, errDuplicateRequestID.Error()))
+	}
+	limits := t.effectiveLimits()
+	t.pendMu.Lock()
+	if len(t.pend) >= limits.maxPendingRequests {
+		t.pendMu.Unlock()
+		return t.send(errorFrame(reqID, codeResourceExhausted, errTooManyPendingRequests.Error()))
+	}
+	if t.pend == nil {
+		t.pend = make(map[string]*pendingRequest)
+	}
+	t.pend[reqID] = &pendingRequest{header: hdr}
+	t.pendMu.Unlock()
 	return nil
 }
 
@@ -592,13 +654,58 @@ func (t *tunnelSession) openStream(reqID, service string) {
 		_ = t.send(errorFrame(reqID, codeDenied, err.Error()))
 		return
 	}
-	ss, derr := t.server.startStream(t.ctx, reqID, service, t.send)
+	if t.requestActive(reqID) {
+		_ = t.send(errorFrame(reqID, codeInvalid, errDuplicateRequestID.Error()))
+		return
+	}
+	limits := t.effectiveLimits()
+	t.streamMu.Lock()
+	if len(t.streams) >= limits.maxStreams {
+		t.streamMu.Unlock()
+		_ = t.send(errorFrame(reqID, codeResourceExhausted, errTooManyStreams.Error()))
+		return
+	}
+	if t.streams == nil {
+		t.streams = make(map[string]*serverStream)
+	}
+	t.streamMu.Unlock()
+	conn, derr := t.server.dialStream(t.ctx, service)
 	if derr != nil {
 		_ = t.send(errorFrame(reqID, codeUnavailable, "stream dial: "+derr.Error()))
 		return
 	}
+	ss := &serverStream{conn: conn}
 	t.streamMu.Lock()
 	t.streams[reqID] = ss
+	t.streamMu.Unlock()
+	t.startStreamPump(reqID, ss)
+}
+
+func (t *tunnelSession) startStreamPump(reqID string, ss *serverStream) {
+	go func() {
+		defer t.removeStream(reqID, ss)
+		defer func() { _ = ss.conn.Close() }()
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := ss.conn.Read(buf)
+			if n > 0 {
+				if serr := t.send(dataFrame(reqID, streamResponse, append([]byte(nil), buf[:n]...))); serr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				_ = t.send(eosFrame(reqID, streamResponse))
+				return
+			}
+		}
+	}()
+}
+
+func (t *tunnelSession) removeStream(reqID string, ss *serverStream) {
+	t.streamMu.Lock()
+	if cur, ok := t.streams[reqID]; ok && cur == ss {
+		delete(t.streams, reqID)
+	}
 	t.streamMu.Unlock()
 }
 
@@ -614,18 +721,42 @@ func (t *tunnelSession) handleData(frame *pb.Frame, k *pb.Frame_Data) error {
 		t.writeStreamRequest(ss, reqID, k.Data)
 		return nil
 	}
+	return t.handlePendingData(frame, reqID, k.Data)
+}
+
+// handlePendingData appends a forward request's body bytes while enforcing both
+// the per-request and per-tunnel byte caps. A body that would exceed either cap
+// drops its buffered bytes and answers only that request with a CallError.
+func (t *tunnelSession) handlePendingData(frame *pb.Frame, reqID string, data *pb.DataChunk) error {
+	var rejection string
 	t.pendMu.Lock()
 	p, ok := t.pend[reqID]
-	t.pendMu.Unlock()
 	if !ok {
+		t.pendMu.Unlock()
 		// Not a forward request we're accumulating: relay through (e.g.
 		// reverse-call body flowing back to the local relay).
 		return t.send(frame)
 	}
-	if k.Data.GetStreamId() == streamRequest {
-		t.pendMu.Lock()
-		p.body = append(p.body, k.Data.GetPayload()...)
-		t.pendMu.Unlock()
+	if data.GetStreamId() == streamRequest && !p.rejected {
+		payload := data.GetPayload()
+		limits := t.effectiveLimits()
+		if int64(len(p.body))+int64(len(payload)) > limits.maxRequestBodyBytes {
+			rejection = errRequestBodyTooLarge.Error()
+		} else if t.pendingBytes+int64(len(payload)) > limits.maxPendingBytes {
+			rejection = errPendingBytesExceeded.Error()
+		}
+		if rejection != "" {
+			t.pendingBytes -= int64(len(p.body))
+			p.body = nil
+			p.rejected = true
+		} else {
+			p.body = append(p.body, payload...)
+			t.pendingBytes += int64(len(payload))
+		}
+	}
+	t.pendMu.Unlock()
+	if rejection != "" {
+		return t.send(errorFrame(reqID, codeResourceExhausted, rejection))
 	}
 	// Other stream_ids on a forward request are ignored on the server.
 	return nil
@@ -678,13 +809,38 @@ func (t *tunnelSession) handleEos(frame *pb.Frame, k *pb.Frame_Eos) error {
 	p, ok := t.pend[reqID]
 	if ok {
 		delete(t.pend, reqID)
+		t.pendingBytes -= int64(len(p.body))
 	}
 	t.pendMu.Unlock()
-	if !ok {
+	if !ok || p.rejected {
 		return nil
+	}
+	if !t.reserveCall(reqID) {
+		return t.send(errorFrame(reqID, codeResourceExhausted, errTooManyConcurrentCalls.Error()))
 	}
 	t.dispatchForward(reqID, p)
 	return nil
+}
+
+// reserveCall claims one of the tunnel's concurrent-execution slots.
+func (t *tunnelSession) reserveCall(reqID string) bool {
+	limits := t.effectiveLimits()
+	t.callMu.Lock()
+	defer t.callMu.Unlock()
+	if t.activeCalls == nil {
+		t.activeCalls = make(map[string]struct{})
+	}
+	if len(t.activeCalls) >= limits.maxConcurrentCalls {
+		return false
+	}
+	t.activeCalls[reqID] = struct{}{}
+	return true
+}
+
+func (t *tunnelSession) finishCall(reqID string) {
+	t.callMu.Lock()
+	delete(t.activeCalls, reqID)
+	t.callMu.Unlock()
 }
 
 // dispatchForward runs one completed forward call on its own worker. The worker
@@ -693,6 +849,7 @@ func (t *tunnelSession) dispatchForward(reqID string, p *pendingRequest) {
 	t.wg.Add(1)
 	go func(reqID string, hdr *pb.RequestHeader, body []byte) {
 		defer t.wg.Done()
+		defer t.finishCall(reqID)
 		t.server.handleForward(t.ctx, reqID, hdr, body, t.send)
 	}(reqID, p.header, p.body)
 }
@@ -710,9 +867,10 @@ func (t *tunnelSession) handleCallError(frame *pb.Frame) error {
 	}
 	t.streamMu.Unlock()
 	t.pendMu.Lock()
-	_, isForward := t.pend[reqID]
+	p, isForward := t.pend[reqID]
 	if isForward {
 		delete(t.pend, reqID)
+		t.pendingBytes -= int64(len(p.body))
 	}
 	t.pendMu.Unlock()
 	if !isForward {
@@ -725,6 +883,8 @@ func (t *tunnelSession) handleCallError(frame *pb.Frame) error {
 // QrexecInvoker and streams the response (or a CallError) back. A per-call
 // failure never tears down the Tunnel.
 func (s *Server) handleForward(ctx context.Context, reqID string, hdr *pb.RequestHeader, body []byte, send func(*pb.Frame) error) {
+	ctx, cancel := callContext(ctx, hdr.GetDeadlineUnixMs())
+	defer cancel()
 	target := hdr.GetTargetQube()
 	service := hdr.GetQrexecService()
 
@@ -741,6 +901,10 @@ func (s *Server) handleForward(ctx context.Context, reqID string, hdr *pb.Reques
 	// Reaching here means the remote dom0/policy has re-authorized this call.
 	res, err := s.invoker.Invoke(ctx, target, service, body)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			_ = send(errorFrame(reqID, codeTimeout, "call deadline exceeded"))
+			return
+		}
 		_ = send(errorFrame(reqID, codeInternal, err.Error()))
 		return
 	}
@@ -909,33 +1073,6 @@ func streamLocalPort(service string) (int, bool) {
 // conn, and a reader goroutine turns conn's output into response frames.
 type serverStream struct {
 	conn net.Conn
-}
-
-// startStream dials the validated local endpoint and pumps its output back as
-// streamResponse frames. Request bytes arrive later via serverStream.conn.Write.
-func (s *Server) startStream(ctx context.Context, reqID, service string, send func(*pb.Frame) error) (*serverStream, error) {
-	conn, err := s.dialStream(ctx, service)
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		buf := make([]byte, 32*1024)
-		for {
-			n, rerr := conn.Read(buf)
-			if n > 0 {
-				if serr := send(dataFrame(reqID, streamResponse, append([]byte(nil), buf[:n]...))); serr != nil {
-					_ = conn.Close()
-					return
-				}
-			}
-			if rerr != nil {
-				_ = send(eosFrame(reqID, streamResponse))
-				_ = conn.Close()
-				return
-			}
-		}
-	}()
-	return &serverStream{conn: conn}, nil
 }
 
 func (s *Server) dialStream(ctx context.Context, service string) (net.Conn, error) {

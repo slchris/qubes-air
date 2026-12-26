@@ -1797,6 +1797,79 @@ t_unlockdata_trailing_newline() {
 }
 
 # =====================================================================================
+# Policy: nothing may let a qube call the relay's transport service directly.
+# RemoteVM requests are rewritten to the relay's transport_rpc after policy
+# evaluation without re-checking the policy, so an allow rule on the relay side
+# only enables direct calls that bypass the RemoteVM policy (including ask).
+# =====================================================================================
+policy_direct_relay_transport_violations() { # POLICY_FILE
+    local policy="$1" line lineno=0
+    local -a fields
+    while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
+        case "$line" in ''|'#'*) continue ;; esac
+        read -r -a fields <<<"$line"
+        local service="${fields[0]:-}" dest="${fields[3]:-}" action="${fields[4]:-}"
+        case "$service" in
+            qubesair.SSHProxy|qubesair.GrpcProxy)
+                [ "$action" = "deny" ] ||
+                    printf '%d: %s: only deny is allowed, got action %s\n' "$lineno" "$service" "${action:-<empty>}"
+                ;;
+            '*')
+                case "$dest" in
+                    @tag:relay|@anyvm|'*')
+                        [ "$action" = "deny" ] ||
+                            printf '%d: wildcard service reaches relay destination %s with action %s\n' "$lineno" "$dest" "${action:-<empty>}"
+                        ;;
+                esac
+                ;;
+        esac
+    done <"$policy"
+    return 0
+}
+
+t_policy_no_direct_relay_transport() {
+    local policy="$REPO_ROOT/dom0-scripts/policy.d/30-qubes-air.policy"
+    local violations
+    case_begin "policy: no rule allows a direct call to the relay's SSHProxy or GrpcProxy" || return 0
+    [ -f "$policy" ] || { fail "policy file not found: $policy"; case_end; return 0; }
+    violations="$(policy_direct_relay_transport_violations "$policy")"
+    [ -z "$violations" ] || fail "$violations"
+    grep -Eq '^[[:space:]]*qubesair\.SSHProxy[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+deny([[:space:]]|$)' "$policy" ||
+        fail "policy: explicit deny for direct qubesair.SSHProxy calls is missing"
+    case_end
+}
+
+t_policy_direct_relay_transport_checker() {
+    local fixture violations
+    local expected='2: qubesair.SSHProxy: only deny is allowed, got action allow
+3: qubesair.GrpcProxy: only deny is allowed, got action ask
+4: wildcard service reaches relay destination @tag:relay with action allow
+5: wildcard service reaches relay destination @anyvm with action allow'
+    case_begin "policy check: flags direct transport allows and accepts deny-only rules" || return 0
+    fixture="$C/policy-fixture"
+    put "$fixture" '# ignored comment
+qubesair.SSHProxy * @tag:remote-work @tag:relay allow
+qubesair.GrpcProxy * @anyvm @tag:relay ask
+* * @tag:remote-work @tag:relay allow
+* * @tag:remote-work @anyvm allow
+qubesair.SSHProxy * @anyvm @anyvm deny
+qubesair.Ping * @tag:remote-work @tag:remote-zone allow
+'
+    violations="$(policy_direct_relay_transport_violations "$fixture")"
+    [ "$violations" = "$expected" ] || fail "checker output differs:
+      want: $expected
+      got:  $violations"
+    put "$C/policy-clean" 'qubesair.SSHProxy * @anyvm @anyvm deny
+* * @tag:relay @anyvm deny
+qubesair.Ping * @tag:remote-work @tag:remote-zone allow
+'
+    violations="$(policy_direct_relay_transport_violations "$C/policy-clean")"
+    [ -z "$violations" ] || fail "clean policy reported: $violations"
+    case_end
+}
+
+# =====================================================================================
 # Inventory: every file in the service directories belongs to exactly one suite.
 # =====================================================================================
 SHELL_SUITE='qubesair.ConnectDesktop qubes.GetAppmenus qubes.StartApp qubesair.ConnectTCP qubesair.GrpcProxy

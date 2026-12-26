@@ -25,12 +25,13 @@
 #   4. 用 tag (@tag:remote-zone) 管理 RemoteVM 集合, 不用通配符 glob。
 #
 # 【RemoteVM 改写如何触发】
-#   当本地 AppVM 对一个 RemoteVM 目标发起 qrexec 调用时, dom0 policy 引擎识别目标是
-#   RemoteVM, 自动把请求改写成对其 relayvm 的一次调用:
+#   当本地 AppVM 对一个 RemoteVM 目标发起 qrexec 调用时, dom0 policy 引擎先按原始
+#   caller / RemoteVM 目标 / 服务评估 policy, 再自动把请求改写成对其 relayvm 的一次调用:
 #       transport_rpc + <RemoteVM名> + <原服务> + <原参数>
-#   即 Relay 上实际收到的服务是 `qubesair.SSHProxy`。因此授权分两层:
-#     (a) 允许本地 AppVM 把该服务发往 RemoteVM 目标 (下方 A 段);
-#     (b) 允许改写后的 qubesair.SSHProxy 落到 Relay (下方 B 段)。
+#   改写发生在授权之后, 不会对 Relay 上的 transport_rpc (当前部署为
+#   `qubesair.GrpcProxy`, 旧默认 `qubesair.SSHProxy`) 重新评估 policy
+#   (见 qubes-core-qrexec 的 AllowResolution.execute)。因此只需下方 A 段授权发往
+#   RemoteVM 目标的服务; B 段不再放行任何 qube 直接调用 Relay 上的 transport 服务。
 # =====================================================================
 
 
@@ -59,15 +60,14 @@ qubesair.Deploy         *   @tag:remote-work   @tag:remote-zone   ask
 
 
 # ---------------------------------------------------------------------
-# B 段: transport 改写后落到 Relay (qubesair.SSHProxy)
+# B 段: 拒绝直接调用 Relay 上的 transport 服务
 #
-# 改写后 dom0 会以"原始 SOURCE (本地 AppVM)"为来源、Relay 为目标, 调用 transport_rpc。
-# 仅允许被 @tag:remote-work 的本地 AppVM 使用 transport, 且目标必须是 @tag:relay。
+# A 段放行后, RemoteVM 改写会直接把 transport_rpc 发到 Relay, 不会重新评估本文件。
+# 能走到 transport_rpc 的直接调用都绕过了 A 段的 policy (尤其是 ask), 所以这里不写
+# 任何 allow, 一律拒绝; 不要为了"接住"改写结果而在这里加回 allow。
 # ---------------------------------------------------------------------
 
-qubesair.SSHProxy       *   @tag:remote-work   @tag:relay         allow
-
-# 其它任何来源想调用 transport 一律拒绝 (防止非授权 qube 借道 Relay)
+# 直接调用 Relay 上的 qubesair.SSHProxy 一律拒绝
 qubesair.SSHProxy       *   @anyvm             @anyvm             deny
 
 
@@ -150,8 +150,8 @@ qubes.Gpg               *   mgmt-air           @tag:vault-cloud   ask default_ta
 #   读作: "来源是 Relay、目标 vault、服务 qubes.Gpg -> 弹窗询问, 对话框预选 vault"。
 #
 # 待真机确认:
-#   [C1] RemoteVM 目标改写后, dom0 是否用 *原始本地 AppVM* 作为 SSHProxy 调用的 SOURCE
-#        (本文件按此假设写 B 段); 若 R4.3 实现用 Relay 自身作为 SOURCE, B 段 SOURCE 改为对应值。
+#   [C1] RemoteVM 目标改写不会重新评估 policy (AllowResolution.execute), 因此改写调用
+#        不需要 B 段放行; B 段只拒绝绕过 A 段的直接调用, 与改写调用的 SOURCE 无关。
 #   [C2] 反向调用 (C 段) 在 dom0 看到的 SOURCE 究竟是 @tag:relay 还是远端映射名。
 #        官方 #9475 "source info" 若已生效, 可能能看到更细来源; 需实机 `qrexec` 日志确认。
 #   [C3] tag 名 (remote-work / relay / remote-zone) 是本项目约定, 需与 salt/脚本打 tag 保持一致:

@@ -467,7 +467,11 @@ func (q QubeSpecConfig) Validate() error {
 // stopping a single client from streaming unbounded data into memory.
 const DefaultMaxBodyBytes int64 = 1 << 20
 
-const defaultPprofHost = "127.0.0.1"
+const (
+	defaultServerHost = "127.0.0.1"
+	defaultPprofHost  = "127.0.0.1"
+	localhostHost     = "localhost"
+)
 
 type ServerConfig struct {
 	Host string    `yaml:"host"`
@@ -480,6 +484,14 @@ type ServerConfig struct {
 	// well-known development encryption key, and a wildcard CORS origin. Env:
 	// QUBES_AIR_PRODUCTION.
 	Production bool `yaml:"production"`
+
+	// AllowInsecureBind permits listening on a non-loopback host even when
+	// authentication is disabled, the development encryption key is in use, or
+	// CORS allows "*". It exists ONLY for the throwaway docker compose dev
+	// stack; real deployments must satisfy the three hardening conditions
+	// instead (and QUBES_AIR_PRODUCTION=true still enforces them). Env:
+	// QUBES_AIR_ALLOW_INSECURE_BIND.
+	AllowInsecureBind bool `yaml:"allow_insecure_bind"`
 
 	// MaxBodyBytes caps the size of any request body read by the API. Env:
 	// QUBES_AIR_MAX_BODY_BYTES. Zero or negative falls back to
@@ -665,7 +677,7 @@ func (c *Config) Keyring() (*keyring.Keyring, error) {
 func DefaultConfig() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Host:            "0.0.0.0",
+			Host:            defaultServerHost,
 			Port:            8080,
 			Mode:            gin.ReleaseMode,
 			MaxBodyBytes:    DefaultMaxBodyBytes,
@@ -835,6 +847,9 @@ func (c *Config) loadServerEnv() {
 	}
 	if v := os.Getenv("QUBES_AIR_PRODUCTION"); v != "" {
 		c.Server.Production = strings.ToLower(v) == "true"
+	}
+	if v := os.Getenv("QUBES_AIR_ALLOW_INSECURE_BIND"); v != "" {
+		c.Server.AllowInsecureBind = strings.ToLower(v) == "true"
 	}
 	if origins := os.Getenv("QUBES_AIR_CORS_ORIGINS"); origins != "" {
 		c.CORS.AllowedOrigins = strings.Split(origins, ",")
@@ -1164,6 +1179,9 @@ func (c *Config) Validate() error {
 	if err := c.validateProductionHardening(); err != nil {
 		return err
 	}
+	if err := c.validateBindExposure(); err != nil {
+		return err
+	}
 
 	// Real orchestration requires no external working directory. The native
 	// provider executor drives each zone's API directly and records resource
@@ -1194,7 +1212,7 @@ func (p PprofConfig) Validate() error {
 	if p.Port < 1 || p.Port > 65535 {
 		return fmt.Errorf("invalid pprof port: %d", p.Port)
 	}
-	if p.Host != "localhost" {
+	if p.Host != localhostHost {
 		if ip := net.ParseIP(p.Host); ip == nil || !ip.IsLoopback() {
 			return fmt.Errorf("server.pprof.host must be a loopback address, got %q", p.Host)
 		}
@@ -1325,6 +1343,48 @@ func (c *Config) validateServerTLS() error {
 		return fmt.Errorf("TLS key file not found: %s", c.Server.TLS.KeyFile)
 	}
 	return nil
+}
+
+// validateBindExposure refuses to expose a non-loopback listener unless the
+// three controls that mattered in production are actually configured: an API
+// token, a real encryption key and restricted CORS. The default host is
+// loopback, so local development works without changing anything; a real
+// deployment either meets all three or sets the explicit dev-only switch.
+func (c *Config) validateBindExposure() error {
+	if c.Server.AllowInsecureBind || isLoopbackBindHost(c.Server.Host) {
+		return nil
+	}
+	var missing []string
+	if !c.IsAuthEnabled() {
+		missing = append(missing, "no API token (set auth.api_token or QUBES_AIR_API_TOKEN)")
+	}
+	if c.UsesDevEncryptionKey() {
+		missing = append(missing, "the built-in development encryption key is in use (set security.encryption_key or QUBES_AIR_ENCRYPTION_KEY)")
+	}
+	for _, origin := range c.CORS.AllowedOrigins {
+		if origin == "*" {
+			missing = append(missing, "cors.allowed_origins allows \"*\" (restrict cors.allowed_origins or QUBES_AIR_CORS_ORIGINS)")
+			break
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to listen on non-loopback host %q: %s; or set server.allow_insecure_bind (QUBES_AIR_ALLOW_INSECURE_BIND=true) for local development only",
+		c.Server.Host, strings.Join(missing, "; "))
+}
+
+// isLoopbackBindHost reports whether host only listens on the local machine.
+// An empty host would make net.Listen bind every interface, so it is not
+// loopback. Bracketed IPv6 literals are accepted as well as bare ones.
+func isLoopbackBindHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == localhostHost {
+		return true
+	}
+	trimmed = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
 }
 
 // validateProductionHardening refuses the two silent downgrades a networked
