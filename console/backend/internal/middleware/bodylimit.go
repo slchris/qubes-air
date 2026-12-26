@@ -10,6 +10,11 @@ import (
 // middleware package does not import config (config already imports middleware).
 const defaultMaxBodyBytes int64 = 1 << 20
 
+// bodyLimitContextKey stores the active limit so handlers can refuse a declared
+// Content-Length over the cap before reading and drain the rest of an undeclared
+// body after binding the first JSON value.
+const bodyLimitContextKey = "middleware.bodylimit.bytes"
+
 // BodyLimit caps the number of bytes read from a request body.
 //
 // It wraps the body in http.MaxBytesReader, so reads past the limit fail with
@@ -21,9 +26,21 @@ func BodyLimit(maxBytes int64) gin.HandlerFunc {
 		maxBytes = defaultMaxBodyBytes
 	}
 	return func(c *gin.Context) {
+		c.Set(bodyLimitContextKey, maxBytes)
 		if c.Request.Body != nil {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 		}
 		c.Next()
 	}
+}
+
+// BodyLimitBytes returns the cap BodyLimit applied to this request, or the
+// default when BodyLimit did not run.
+func BodyLimitBytes(c *gin.Context) int64 {
+	if value, ok := c.Get(bodyLimitContextKey); ok {
+		if limit, ok := value.(int64); ok && limit > 0 {
+			return limit
+		}
+	}
+	return defaultMaxBodyBytes
 }

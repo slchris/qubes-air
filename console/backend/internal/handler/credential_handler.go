@@ -73,8 +73,8 @@ func (h *CredentialHandler) Get(c *gin.Context) {
 // Create creates a new credential.
 func (h *CredentialHandler) Create(c *gin.Context) {
 	var req models.CredentialCreateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 
@@ -90,8 +90,8 @@ func (h *CredentialHandler) Create(c *gin.Context) {
 // Update updates a credential.
 func (h *CredentialHandler) Update(c *gin.Context) {
 	var req models.CredentialUpdateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 

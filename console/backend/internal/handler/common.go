@@ -3,10 +3,12 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/slchris/qubes-air/console/internal/middleware"
 )
 
 // ErrorResponse represents a standard error response.
@@ -14,6 +16,26 @@ type ErrorResponse struct {
 	Error   string `json:"error"`
 	Message string `json:"message,omitempty"`
 	Code    int    `json:"code"`
+}
+
+// bindJSON decodes one JSON value and then consumes the rest of the request
+// body. ShouldBindJSON stops after the first value, so a small JSON prefix
+// followed by megabytes would otherwise never reach the body limit. A declared
+// Content-Length above the limit is refused before decoding. Both paths return
+// *http.MaxBytesError, which respondError maps to 413.
+func bindJSON(c *gin.Context, into any) error {
+	limit := middleware.BodyLimitBytes(c)
+	if c.Request.ContentLength > limit {
+		return &http.MaxBytesError{Limit: limit}
+	}
+	if err := c.ShouldBindJSON(into); err != nil {
+		return err
+	}
+	if c.Request.Body == nil {
+		return nil
+	}
+	_, err := io.Copy(io.Discard, c.Request.Body)
+	return err
 }
 
 // respondError sends a standardized error response.
