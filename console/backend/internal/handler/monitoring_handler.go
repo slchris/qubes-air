@@ -44,6 +44,10 @@ type monitoringAlertEventLister interface {
 	List(context.Context, int, int) ([]repository.MonitoringAlertEvent, int, error)
 }
 
+type requestMetricsSource interface {
+	Snapshot() middleware.RequestMetricsSnapshot
+}
+
 const monitoringPageSize = 200
 
 // MonitoringHandler handles monitoring-related HTTP requests.
@@ -58,6 +62,7 @@ type MonitoringHandler struct {
 	qubeLister       monitoringQubeLister
 	acknowledgements monitoringAlertAcknowledgements
 	alertEvents      monitoringAlertEventLister
+	requests         requestMetricsSource
 	logf             func(format string, args ...any)
 }
 
@@ -84,6 +89,12 @@ func (h *MonitoringHandler) WithAlertAcknowledgements(store monitoringAlertAckno
 // WithAlertEvents enables the durable alert transition history endpoint.
 func (h *MonitoringHandler) WithAlertEvents(store monitoringAlertEventLister) *MonitoringHandler {
 	h.alertEvents = store
+	return h
+}
+
+// WithRequestMetrics adds the Console API request latency/error snapshot.
+func (h *MonitoringHandler) WithRequestMetrics(source requestMetricsSource) *MonitoringHandler {
+	h.requests = source
 	return h
 }
 
@@ -148,12 +159,17 @@ func (h *MonitoringHandler) GetOverview(c *gin.Context) {
 	c.JSON(http.StatusOK, body)
 }
 
-// GetMetrics returns the Console host metrics.
+// GetMetrics returns the Console host metrics and, when configured, the
+// request latency/error snapshot for the API itself.
 func (h *MonitoringHandler) GetMetrics(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
+	body := gin.H{
 		"metrics": h.host.Collect(),
 		"note":    hostMetricsNote,
-	})
+	}
+	if h.requests != nil {
+		body["requests"] = h.requests.Snapshot()
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 // GetQubeMetrics returns one entry per qube: live values read from its

@@ -88,6 +88,58 @@ func TestMonitoringMetricsReportsAnUnsupportedHostAsMissingValues(t *testing.T) 
 	assert.Contains(t, body["note"], "Host-wide")
 }
 
+type requestMetricsStub struct {
+	snap middleware.RequestMetricsSnapshot
+}
+
+func (s requestMetricsStub) Snapshot() middleware.RequestMetricsSnapshot { return s.snap }
+
+func TestMonitoringMetricsIncludeRequestLatencyAndErrorSummary(t *testing.T) {
+	aggregate := middleware.RequestMetricSummary{
+		Requests: 100, Errors: 1, ErrorRate: 0.01,
+		AvgLatencyMS: 50.5, MaxLatencyMS: 100,
+		P50LatencyMS: 50, P95LatencyMS: 95, P99LatencyMS: 99,
+	}
+	h := NewMonitoringHandler(measuredHost(), nil).WithRequestMetrics(requestMetricsStub{
+		snap: middleware.RequestMetricsSnapshot{
+			WindowSeconds: 300,
+			MaxSamples:    4096,
+			Aggregate:     aggregate,
+			Routes: []middleware.RequestRouteMetrics{{
+				Method:               http.MethodGet,
+				Route:                "/api/v1/qubes/:id",
+				RequestMetricSummary: aggregate,
+			}},
+		},
+	})
+	recorder, body := serveMonitoring(t, h, http.MethodGet, "/api/monitoring/metrics")
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	requests, ok := body["requests"].(map[string]any)
+	require.True(t, ok, "requests snapshot: %v", body)
+	assert.InDelta(t, 300, requests["window_seconds"], 0)
+	assert.InDelta(t, 4096, requests["max_samples"], 0)
+	gotAggregate, ok := requests["aggregate"].(map[string]any)
+	require.True(t, ok)
+	assert.InDelta(t, 100, gotAggregate["requests"], 0)
+	assert.InDelta(t, 1, gotAggregate["errors"], 0)
+	assert.InDelta(t, 0.01, gotAggregate["error_rate"], 0.0001)
+	assert.InDelta(t, 50, gotAggregate["p50_latency_ms"], 0.001)
+	assert.InDelta(t, 95, gotAggregate["p95_latency_ms"], 0.001)
+	assert.InDelta(t, 99, gotAggregate["p99_latency_ms"], 0.001)
+	routes, ok := requests["routes"].([]any)
+	require.True(t, ok)
+	require.Len(t, routes, 1)
+	route, ok := routes[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, http.MethodGet, route["method"])
+	assert.Equal(t, "/api/v1/qubes/:id", route["route"])
+	assert.InDelta(t, 100, route["requests"], 0)
+	assert.InDelta(t, 50, route["p50_latency_ms"], 0.001)
+	assert.InDelta(t, 95, route["p95_latency_ms"], 0.001)
+	assert.InDelta(t, 99, route["p99_latency_ms"], 0.001)
+}
+
 func TestMonitoringAlertsSayAlertingIsNotImplemented(t *testing.T) {
 	recorder, body := serveMonitoring(t, NewMonitoringHandler(measuredHost(), nil), http.MethodGet, "/api/monitoring/alerts")
 
