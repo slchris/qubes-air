@@ -168,6 +168,33 @@ describe('rum metric summaries', () => {
     expect(inpSummary([])).toBeNull()
   })
 
+  it('attributes a mouse click to the click entry rather than the earlier pointer event', () => {
+    const button = { tagName: 'BUTTON', id: 'zz' }
+    const summary = inpSummary([
+      { entryType: 'event', name: 'pointerup', interactionId: 6804, startTime: 994, duration: 600, processingStart: 994, processingEnd: 994, target: null },
+      { entryType: 'event', name: 'click', interactionId: 6804, startTime: 994, duration: 600, processingStart: 994, processingEnd: 1595, target: button },
+    ])
+    expect(summary?.value).toBe(600)
+    expect(summary?.attribution).toMatchObject({
+      event: 'click',
+      element: 'button#zz',
+      processingTime: 601,
+      presentationDelay: 0,
+    })
+  })
+
+  it('attributes a keyboard interaction to the handler phase, not presentation', () => {
+    const button = { tagName: 'BUTTON', id: 'zz' }
+    const summary = inpSummary([
+      { entryType: 'event', name: 'keydown', interactionId: 6805, startTime: 994, duration: 600, processingStart: 994, processingEnd: 994, target: button },
+      { entryType: 'event', name: 'keypress', interactionId: 6805, startTime: 994, duration: 600, processingStart: 994, processingEnd: 1595, target: button },
+      { entryType: 'event', name: 'click', interactionId: 6805, startTime: 994, duration: 600, processingStart: 994, processingEnd: 1595, target: button },
+    ])
+    expect(summary?.value).toBe(600)
+    expect(Number(summary?.attribution.processingTime)).toBeGreaterThanOrEqual(500)
+    expect(Number(summary?.attribution.presentationDelay)).toBeLessThan(100)
+  })
+
   it('ignores interactionId 0 hover events and still accepts first-input', () => {
     for (const name of ['pointerenter', 'mouseenter', 'pointerout', 'mouseout']) {
       const hover = { entryType: 'event', interactionId: 0, duration: 320, startTime: 1, name }

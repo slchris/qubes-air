@@ -160,18 +160,29 @@ function isFirstInputCandidate(entry: Record<string, any>): boolean {
   return entry.entryType === 'first-input'
 }
 
+function betterInpEntry(candidate: Record<string, any>, current: Record<string, any>): boolean {
+  const candidateDuration = typeof candidate.duration === 'number' ? candidate.duration : 0
+  const currentDuration = typeof current.duration === 'number' ? current.duration : 0
+  if (candidateDuration !== currentDuration) return candidateDuration > currentDuration
+  const candidateEnd = typeof candidate.processingEnd === 'number' ? candidate.processingEnd : 0
+  const currentEnd = typeof current.processingEnd === 'number' ? current.processingEnd : 0
+  if (candidateEnd !== currentEnd) return candidateEnd > currentEnd
+  const hasTarget = candidate.target && typeof candidate.target === 'object'
+  const currentHasTarget = current.target && typeof current.target === 'object'
+  return Boolean(hasTarget) && !currentHasTarget
+}
+
 export function inpSummary(entries: Array<Record<string, any>>): VitalSummary | null {
   const worstByInteraction = new Map<number, Record<string, any>>()
   for (const entry of entries) {
     const id = entry.interactionId
     if (typeof id !== 'number' || id <= 0) continue
-    const duration = typeof entry.duration === 'number' ? entry.duration : 0
     const current = worstByInteraction.get(id)
-    if (!current || duration > (current.duration ?? 0)) worstByInteraction.set(id, entry)
+    if (!current || betterInpEntry(entry, current)) worstByInteraction.set(id, entry)
   }
   let worst: Record<string, any> | null = null
   for (const entry of worstByInteraction.values()) {
-    if (!worst || (entry.duration ?? 0) > (worst.duration ?? 0)) worst = entry
+    if (!worst || betterInpEntry(entry, worst)) worst = entry
   }
   if (!worst) worst = entries.find(isFirstInputCandidate) ?? null
   if (!worst) return null
