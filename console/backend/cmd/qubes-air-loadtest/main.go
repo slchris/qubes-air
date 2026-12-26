@@ -69,7 +69,7 @@ func parseFlags(args []string) (config, error) {
 	fs := flag.NewFlagSet("qubes-air-loadtest", flag.ContinueOnError)
 	var cfg config
 	var stages string
-	fs.StringVar(&cfg.baseURL, "base-url", "http://127.0.0.1:8098", "Console base URL (loopback unless -confirm-target matches)")
+	fs.StringVar(&cfg.baseURL, "base-url", "http://127.0.0.1:8098", "Console base URL (every target requires matching -confirm-target)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "file containing the API token (never pass tokens on argv)")
 	fs.StringVar(&cfg.jobID, "job-id", "", "id of a finished job for log streaming (a finished job is discovered when empty)")
 	fs.StringVar(&stages, "stages", "1,4,8,16", "comma-separated concurrency stages")
@@ -106,7 +106,7 @@ func (c config) validate() error {
 	if c.maxP95 <= 0 {
 		return errors.New("-max-p95 must be positive")
 	}
-	if c.maxErrorRate < 0 || c.maxErrorRate > 1 {
+	if math.IsNaN(c.maxErrorRate) || c.maxErrorRate < 0 || c.maxErrorRate > 1 {
 		return errors.New("-max-error-rate must be between 0 and 1")
 	}
 	return validateTarget(c.baseURL, c.confirmTarget)
@@ -147,16 +147,11 @@ func validateTarget(raw, confirm string) error {
 	if err != nil {
 		return err
 	}
-	loopback := isLoopbackHost(u.Hostname())
-	productionLoopback := loopback && u.Port() == "8080"
-	if loopback && !productionLoopback {
-		return nil
-	}
 	if confirm == raw {
 		return nil
 	}
-	if productionLoopback {
-		return fmt.Errorf("production default target %q requires -confirm-target=%q (production load tests need explicit authorization)", raw, raw)
+	if isLoopbackHost(u.Hostname()) {
+		return fmt.Errorf("loopback target %q requires -confirm-target=%q because it may be an SSH forward to production (production load tests need explicit authorization)", raw, raw)
 	}
 	return fmt.Errorf("non-loopback target %q requires -confirm-target=%q (staging only; production needs explicit authorization)", raw, raw)
 }
@@ -169,7 +164,7 @@ func parseTargetOrigin(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, errors.New("-base-url must not contain credentials")
 	}
-	if hasPathOrSuffix(u) {
+	if strings.Contains(raw, "#") || hasPathOrSuffix(u) {
 		return nil, fmt.Errorf("-base-url %q must be an origin (scheme, host and optional port) without path, query or fragment", raw)
 	}
 	return u, nil
@@ -247,7 +242,7 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 			fmt.Fprintf(out, "knee: concurrency=%d reason=%s\n", r.concurrency, r.breach)
 			return fmt.Errorf("threshold failed at concurrency %d: %s", r.concurrency, r.breach)
 		}
-		if i > 0 && isThroughputPlateau(results[i-1], r) {
+		if i > 0 && isThroughputPlateau(results) {
 			fmt.Fprintf(out, "knee: concurrency=%d reason=throughput plateau (%.1f -> %.1f rps)\n",
 				r.concurrency, results[i-1].rps, r.rps)
 			fmt.Fprintln(out, "result: PASS")
@@ -259,16 +254,33 @@ func run(ctx context.Context, cfg config, out io.Writer) error {
 	return nil
 }
 
-func isThroughputPlateau(prev, curr stageResult) bool {
-	if prev.rps <= 0 || prev.concurrency <= 0 {
+func isThroughputPlateau(stages []stageResult) bool {
+	if len(stages) < 2 {
 		return false
 	}
-	if curr.rps >= prev.rps*1.05 {
+	curr := stages[len(stages)-1]
+	if curr.concurrency <= 0 || curr.rps <= 0 {
 		return false
 	}
-	prevPerWorker := prev.rps / float64(prev.concurrency)
+	var peakRPS, peakPerWorker float64
+	for _, s := range stages[:len(stages)-1] {
+		if s.rps > peakRPS {
+			peakRPS = s.rps
+		}
+		if s.concurrency > 0 {
+			if perWorker := s.rps / float64(s.concurrency); perWorker > peakPerWorker {
+				peakPerWorker = perWorker
+			}
+		}
+	}
+	if peakRPS <= 0 || peakPerWorker <= 0 {
+		return false
+	}
+	if curr.rps >= peakRPS*1.05 {
+		return false
+	}
 	currPerWorker := curr.rps / float64(curr.concurrency)
-	return currPerWorker < prevPerWorker*0.9
+	return currPerWorker < peakPerWorker*0.9
 }
 
 func discoverJobID(ctx context.Context, client *http.Client, base, token string) (string, error) {

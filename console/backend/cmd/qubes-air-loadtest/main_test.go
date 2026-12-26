@@ -33,8 +33,10 @@ func TestValidateTarget(t *testing.T) {
 		confirm string
 		ok      bool
 	}{
-		{"loopback", "http://127.0.0.1:8098", "", true},
-		{"localhost", "https://localhost:9443", "", true},
+		{"loopback requires confirmation", "http://127.0.0.1:8098", "", false},
+		{"loopback with matching confirmation", "http://127.0.0.1:8098", "http://127.0.0.1:8098", true},
+		{"localhost requires confirmation", "https://localhost:9443", "", false},
+		{"localhost with matching confirmation", "https://localhost:9443", "https://localhost:9443", true},
 		{"remote requires confirmation", "https://staging.example.net", "", false},
 		{"remote with matching confirmation", "https://staging.example.net", "https://staging.example.net", true},
 		{"remote with wrong confirmation", "https://staging.example.net", "https://other.example.net", false},
@@ -72,11 +74,17 @@ func TestValidateTargetRejectsPathQueryAndFragment(t *testing.T) {
 		"http://127.0.0.1:8098/?page=1",
 		"http://127.0.0.1:8098/#zones",
 	} {
-		if _, err := parseFlags([]string{"-token-file=token", "-base-url=" + raw}); err == nil {
+		if _, err := parseFlags([]string{
+			"-token-file=token", "-base-url=" + raw, "-confirm-target=" + raw,
+		}); err == nil {
 			t.Errorf("parseFlags accepted base URL with path/query/fragment: %q", raw)
 		}
 	}
-	if _, err := parseFlags([]string{"-token-file=token", "-base-url=http://127.0.0.1:8098/"}); err != nil {
+	if _, err := parseFlags([]string{
+		"-token-file=token",
+		"-base-url=http://127.0.0.1:8098/",
+		"-confirm-target=http://127.0.0.1:8098/",
+	}); err != nil {
 		t.Fatalf("origin with trailing slash rejected: %v", err)
 	}
 }
@@ -141,7 +149,7 @@ func TestParseStagesAndConfigValidation(t *testing.T) {
 		}
 	}
 	valid := config{
-		baseURL: "http://127.0.0.1:8098", tokenFile: "token",
+		baseURL: "http://127.0.0.1:8098", confirmTarget: "http://127.0.0.1:8098", tokenFile: "token",
 		stages: []int{1}, stageDuration: time.Second, requestTimeout: time.Second,
 		maxP95: time.Second, maxErrorRate: 0.01,
 	}
