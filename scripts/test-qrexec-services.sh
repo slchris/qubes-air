@@ -1797,6 +1797,41 @@ t_unlockdata_trailing_newline() {
 }
 
 # =====================================================================================
+# Policy: nothing may let a qube call the relay's transport service directly.
+# RemoteVM requests are rewritten to the relay's transport_rpc after policy
+# evaluation without re-checking the policy, so an allow rule on the relay side
+# only enables direct calls that bypass the RemoteVM policy (including ask).
+# =====================================================================================
+t_policy_no_direct_relay_transport() {
+    local policy="$REPO_ROOT/dom0-scripts/policy.d/30-qubes-air.policy"
+    local line lineno=0
+    local -a fields
+    case_begin "policy: no rule allows a direct call to the relay's SSHProxy or GrpcProxy" || return 0
+    [ -f "$policy" ] || { fail "policy file not found: $policy"; case_end; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
+        case "$line" in ''|'#'*) continue ;; esac
+        read -r -a fields <<<"$line"
+        local service="${fields[0]:-}" dest="${fields[3]:-}" action="${fields[4]:-}"
+        case "$service" in
+            qubesair.SSHProxy|qubesair.GrpcProxy)
+                [ "$action" = "deny" ] ||
+                    fail "policy:$lineno: '$service' may only be denied, got action '$action'"
+                ;;
+            '*')
+                case "$dest" in
+                    @tag:relay|@anyvm|'*')
+                        [ "$action" = "deny" ] ||
+                            fail "policy:$lineno: wildcard service reaches relay destination '$dest' with action '$action'"
+                        ;;
+                esac
+                ;;
+        esac
+    done <"$policy"
+    case_end
+}
+
+# =====================================================================================
 # Inventory: every file in the service directories belongs to exactly one suite.
 # =====================================================================================
 SHELL_SUITE='qubesair.ConnectDesktop qubes.GetAppmenus qubes.StartApp qubesair.ConnectTCP qubesair.GrpcProxy
