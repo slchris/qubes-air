@@ -156,13 +156,16 @@ stdout。它只格式化真正空白的盘；已经带非 LUKS 文件系统的�
 ### SSHProxy
 
 `qubesair.SSHProxy` 由 `relay/transport/qubesair.SSHProxy` 实现，落在 Relay 上而不是远端
-agent：dom0 policy 把调用改写后送到 Relay（`dom0-scripts/policy.d/30-qubes-air.policy` 第 68、71 行
-一条 `allow`、一条兜底 `deny`）。
+agent。dom0 先按原始调用评估 policy，再把 RemoteVM 请求改写到 Relay 的 transport 服务，
+改写后不会重新评估 policy（`qubes-core-qrexec` 的 `AllowResolution.execute`）；因此
+`dom0-scripts/policy.d/30-qubes-air.policy` 的 B 段只保留 `qubesair.SSHProxy` 的 `deny`
+（第 71 行），不写 `allow`：任何直接以 Relay 为目标的调用都绕过 A 段的授权（包括 `ask`），
+必须拒绝。当前部署的 transport 是 `qubesair.GrpcProxy`，同样没有直接调用放行。
 
 ### policy 授权但本仓库无脚本的服务
 
-`dom0-scripts/policy.d/30-qubes-air.policy` 还授权了 `qubesair.Status`（第 48 行）、
-`qubesair.Deploy`（第 54 行）、`qubesair.VaultRead`（第 88 行）、
+`dom0-scripts/policy.d/30-qubes-air.policy` 还授权了 `qubesair.Status`（第 49 行）、
+`qubesair.Deploy`（第 55 行）、`qubesair.VaultRead`（第 88 行）、
 `qubesair.GetCredential`（第 121 行）。它们的服务脚本**不在本仓库，也不在 `qubes-salt-config`**
 （`qubes-salt-config` 的 `v0.1.0` 与 `main` 上都找不到），依据见[架构与信任边界](architecture.md)的"远端服务"一节。
 本节只登记"policy 里有"，不等于已实现或已验收。其中 `qubesair.GetCredential` 是

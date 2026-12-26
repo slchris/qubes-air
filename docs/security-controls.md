@@ -657,7 +657,7 @@ AGENTS.md §6 要求每个 shell/qrexec 服务覆盖空输入、非法 service/p
 | `qubesair.GrpcProxy`、`qubesair.ConnectTCP`、`qubesair.IssueRelayCert`、`qubesair.RemoteEndpoints`、`qubesair.UnlockData`、`qubes.GetAppmenus`、`qubes.StartApp` | `make qrexec-test`（`scripts/test-qrexec-services.sh`） |
 | `qubesair.Exec`、`qubesair.FileCopy`、`qubesair.Ping`、`qubesair.RekeyData` | `console/backend/internal/agent/*_service_test.go`、`invoker_test.go` |
 | 桌面 broker、`qubes-desktop-run` 与 GIO | `internal/desktop` 的 Go 测试；`make agent-deb-test` 运行已安装包的 Linux peer UID、GIO 与 Xvfb 集成测试（`remote/tests/`） |
-| `qubesair.SSHProxy` | **未覆盖**：它对 target 和 service 不做字符白名单（只靠 qrexec 自身的参数字符限制），service 经 ssh 在远端由 shell 解析；删除还是加固尚未决定 |
+| `qubesair.SSHProxy` | **未覆盖**：它对 target 和 service 不做字符白名单（只靠 qrexec 自身的参数字符限制），service 经 ssh 在远端由 shell 解析；删除还是加固尚未决定。dom0 policy 的 B 段已删除直接调用的 `allow`，只保留 `deny`（RemoteVM 改写不重新评估 policy）；`qubesair.GrpcProxy` 同样没有直接调用放行，`scripts/test-qrexec-services.sh` 会检查 policy 不出现允许直接调用的规则 |
 
 shell 套件在 `env -i` 与只含桩命令和少量无害工具的 PATH 下执行服务副本，宿主机上真实的
 cryptsetup、mount、systemd-run、qubesdb-read 不可达。桩命令记录每次调用的 argv、环境和 stdin，
