@@ -98,10 +98,11 @@ rename；成功响应包含字节数和 SHA256。错误写入 stderr 并返回�
 过程中强制执行，达到上限即中止，不会先整体读入内存再判断。
 
 隧道对每个对端独立限流：最多 64 个未收完的请求、16 个同时执行调用、32 条流，单请求体
-16 MiB + 64 KiB，未处理请求体合计 64 MiB，单次调用最长 180 秒。服务端忽略请求头里的
-`deadline_unix_ms`（那是调用方机器上的绝对时刻，时钟偏差会误伤正常调用），调用方的超时由
-调用方本地控制；超限仅该请求收到 `CallError`（`RESOURCE_EXHAUSTED`），隧道保持可用。
-Console 侧反向调用缓冲同样受限，断线后清零。详见[安全控制](security-controls.md)。
+16 MiB + 64 KiB，未处理请求体合计 64 MiB，单次调用最长 180 秒。服务端会采纳请求头
+`deadline_unix_ms` 中更短的未来期限；已过去的绝对 deadline 视为调用方时钟偏快而忽略，避免
+误伤正常调用，调用方自己的超时仍由本地控制。超限仅该请求收到
+`CallError`（`RESOURCE_EXHAUSTED`），隧道保持可用。Console 侧反向调用缓冲同样受限，
+断线后清零。详见[安全控制](security-controls.md)。
 
 ### ConnectTCP
 
@@ -162,13 +163,16 @@ stdout。它只格式化真正空白的盘；已经带非 LUKS 文件系统的�
 ### SSHProxy
 
 `qubesair.SSHProxy` 由 `relay/transport/qubesair.SSHProxy` 实现，落在 Relay 上而不是远端
-agent：dom0 policy 把调用改写后送到 Relay（`dom0-scripts/policy.d/30-qubes-air.policy` 第 68、71 行
-一条 `allow`、一条兜底 `deny`）。
+agent。dom0 先按原始调用评估 policy，再把 RemoteVM 请求改写到 Relay 的 transport 服务，
+改写后不会重新评估 policy（`qubes-core-qrexec` 的 `AllowResolution.execute`）；因此
+`dom0-scripts/policy.d/30-qubes-air.policy` 的 B 段只保留 `qubesair.SSHProxy` 的 `deny`
+（第 71 行），不写 `allow`：任何直接以 Relay 为目标的调用都绕过 A 段的授权（包括 `ask`），
+必须拒绝。当前部署的 transport 是 `qubesair.GrpcProxy`，同样没有直接调用放行。
 
 ### policy 授权但本仓库无脚本的服务
 
-`dom0-scripts/policy.d/30-qubes-air.policy` 还授权了 `qubesair.Status`（第 48 行）、
-`qubesair.Deploy`（第 54 行）、`qubesair.VaultRead`（第 88 行）、
+`dom0-scripts/policy.d/30-qubes-air.policy` 还授权了 `qubesair.Status`（第 49 行）、
+`qubesair.Deploy`（第 55 行）、`qubesair.VaultRead`（第 88 行）、
 `qubesair.GetCredential`（第 121 行）。它们的服务脚本**不在本仓库，也不在 `qubes-salt-config`**
 （`qubes-salt-config` 的 `v0.1.0` 与 `main` 上都找不到），依据见[架构与信任边界](architecture.md)的"远端服务"一节。
 本节只登记"policy 里有"，不等于已实现或已验收。其中 `qubesair.GetCredential` 是

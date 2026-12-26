@@ -373,13 +373,34 @@ func TestTunnelStreamLimit(t *testing.T) {
 	assert.Zero(t, pendingBytes)
 }
 
-func TestCallContextBounds(t *testing.T) {
+func TestCallContextDeadlineBounds(t *testing.T) {
 	now := time.Now()
-	ctx, cancel := callContext(context.Background())
+	ctx, cancel := callContext(context.Background(), 0)
 	defer cancel()
 	dl, ok := ctx.Deadline()
 	require.True(t, ok)
 	assert.WithinDuration(t, now.Add(tunnelMaxCallDuration), dl, 2*time.Second)
+
+	shortDeadline := now.Add(time.Second).UnixMilli()
+	shortCtx, shortCancel := callContext(context.Background(), shortDeadline)
+	defer shortCancel()
+	shortDL, ok := shortCtx.Deadline()
+	require.True(t, ok)
+	assert.WithinDuration(t, time.UnixMilli(shortDeadline), shortDL, 10*time.Millisecond)
+
+	longDeadline := now.Add(time.Hour).UnixMilli()
+	longCtx, longCancel := callContext(context.Background(), longDeadline)
+	defer longCancel()
+	longDL, ok := longCtx.Deadline()
+	require.True(t, ok)
+	assert.WithinDuration(t, now.Add(tunnelMaxCallDuration), longDL, 2*time.Second)
+
+	pastDeadline := now.Add(-time.Minute).UnixMilli()
+	pastCtx, pastCancel := callContext(context.Background(), pastDeadline)
+	defer pastCancel()
+	pastDL, ok := pastCtx.Deadline()
+	require.True(t, ok)
+	assert.WithinDuration(t, now.Add(tunnelMaxCallDuration), pastDL, 2*time.Second)
 }
 
 func TestTunnelIgnoresPastCallerDeadline(t *testing.T) {
@@ -398,16 +419,32 @@ func TestTunnelIgnoresPastCallerDeadline(t *testing.T) {
 }
 
 func TestTunnelCallTimeoutIsReportedPerRequest(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
 	inv := &blockingInvoker{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	sess, stream := newLimitSession(t, ctx, inv, defaultTunnelLimits())
-	require.NoError(t, sess.dispatch(forwardHeader("slow", "qubesair.Ping")))
+	sess, stream := newLimitSession(t, context.Background(), inv, defaultTunnelLimits())
+	hdr := requestHeaderFrame("slow", pb.Direction_LOCAL_TO_REMOTE, "qubesair.Ping", "relay", "remote-dev",
+		time.Now().Add(80*time.Millisecond).UnixMilli())
+	require.NoError(t, sess.dispatch(hdr))
 	require.NoError(t, sess.dispatch(eosFrame("slow", streamRequest)))
 	stream.waitFor(t, 3*time.Second, func(f *pb.Frame) bool {
 		return f.GetRequestId() == "slow" && f.GetError() != nil
 	})
 	require.Equal(t, codeTimeout, frameErrorCode(stream.frames(), "slow"))
+	requireKeepAliveEcho(t, sess, stream)
+	sess.wg.Wait()
+	assert.Zero(t, activeCallCount(sess))
+}
+
+func TestTunnelContextTimeoutIsReportedPerRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	inv := &blockingInvoker{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	sess, stream := newLimitSession(t, ctx, inv, defaultTunnelLimits())
+	require.NoError(t, sess.dispatch(forwardHeader("slow-ctx", "qubesair.Ping")))
+	require.NoError(t, sess.dispatch(eosFrame("slow-ctx", streamRequest)))
+	stream.waitFor(t, 3*time.Second, func(f *pb.Frame) bool {
+		return f.GetRequestId() == "slow-ctx" && f.GetError() != nil
+	})
+	require.Equal(t, codeTimeout, frameErrorCode(stream.frames(), "slow-ctx"))
 	requireKeepAliveEcho(t, sess, stream)
 	sess.wg.Wait()
 	assert.Zero(t, activeCallCount(sess))

@@ -883,7 +883,7 @@ func (t *tunnelSession) handleCallError(frame *pb.Frame) error {
 // QrexecInvoker and streams the response (or a CallError) back. A per-call
 // failure never tears down the Tunnel.
 func (s *Server) handleForward(ctx context.Context, reqID string, hdr *pb.RequestHeader, body []byte, send func(*pb.Frame) error) {
-	ctx, cancel := callContext(ctx)
+	ctx, cancel := callContext(ctx, hdr.GetDeadlineUnixMs())
 	defer cancel()
 	target := hdr.GetTargetQube()
 	service := hdr.GetQrexecService()

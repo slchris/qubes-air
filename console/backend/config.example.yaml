@@ -7,6 +7,8 @@
 # Environment variable mapping:
 #   QUBES_AIR_HOST          -> server.host
 #   QUBES_AIR_PORT          -> server.port
+#   QUBES_AIR_ALLOW_INSECURE_BIND -> server.allow_insecure_bind
+#   QUBES_AIR_PRODUCTION    -> server.production
 #   GIN_MODE                -> server.mode
 #   QUBES_AIR_TLS_ENABLED   -> server.tls.enabled
 #   QUBES_AIR_TLS_CERT      -> server.tls.cert_file
@@ -17,8 +19,15 @@
 #   QUBES_AIR_API_TOKEN     -> auth.api_token
 
 server:
-  # Listen host (0.0.0.0 for all interfaces)
-  host: "0.0.0.0"
+  # Listen host. Defaults to loopback so local runs are not exposed on the LAN.
+  # Binding a non-loopback address (e.g. "0.0.0.0") requires an API token, a
+  # real encryption key, and restricted CORS; otherwise startup is refused.
+  host: "127.0.0.1"
+
+  # Deviation switch for throwaway local development only (docker compose sets
+  # it): allows a non-loopback listener even when the three controls above are
+  # not all configured. QUBES_AIR_PRODUCTION=true still enforces them.
+  allow_insecure_bind: false
 
   # Listen port
   port: 8080
@@ -43,7 +52,8 @@ database:
 
 cors:
   # Allowed origins for CORS
-  # Use "*" to allow all origins (not recommended for production)
+  # Use "*" to allow all origins (local loopback development only; a
+  # non-loopback listener refuses "*", and production refuses it too)
   allowed_origins:
     - "*"
 
@@ -62,15 +72,16 @@ cors:
 
 security:
   # AES-256 key for encrypting credential secrets at rest.
-  # MUST be exactly 32 bytes. Leave empty ONLY for local development —
-  # an insecure built-in dev key is used and a startup warning is logged.
+  # MUST be exactly 32 bytes. Leave empty ONLY for local loopback development —
+  # an insecure built-in dev key is used and a startup warning is logged, and a
+  # non-loopback listener refuses to start with it.
   # Generate a strong key, e.g.:  openssl rand -base64 24  (24 raw bytes = 32 base64 chars)
   encryption_key: ""
 
 auth:
   # Static Bearer token required on every /api/v1 request.
-  # Leave empty to DISABLE authentication (a startup warning is logged).
-  # Set this before exposing the console beyond localhost.
+  # Leave empty to DISABLE authentication on loopback (a startup warning is
+  # logged); a non-loopback listener refuses to start without it.
   # Generate one, e.g.:  openssl rand -hex 32
   api_token: ""
 

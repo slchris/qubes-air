@@ -581,10 +581,10 @@ SQL，在临时库上核对每一种引用，包括类型为 `pKi`、`pki `、` 
 每条隧道（Relay/Console 到 agent 的正向调用，以及 Console 接收反向调用的缓冲）独立计数：
 最多 64 个尚未收完的请求、16 个同时执行的调用、32 条流；单个请求体最多 16 MiB + 64 KiB
 （覆盖 FileCopy 的 16 MiB 文件上限），一条隧道里尚未处理的请求体合计最多 64 MiB；单次调用最长
-180 秒（与 `relay-call` 默认预算一致）。调用方机器上的绝对 deadline（请求头
-`deadline_unix_ms`）不被采信，避免对端时钟偏快把正常调用立即判超时；调用方自己的超时由本地
-控制（证书校验同样容忍 5 分钟时钟差）。重复请求号被拒，超限只以 `CallError` 的
-`RESOURCE_EXHAUSTED` 拒绝该请求，隧道继续可用；连接断开后计数与缓冲清零。
+180 秒（与 `relay-call` 默认预算一致，调用方更短的未来 deadline 仍先生效）。请求头
+`deadline_unix_ms` 若已经落在过去，视为对端时钟偏快而忽略，避免把正常调用立即判超时；
+调用方自己的超时仍由本地控制（证书校验同样容忍 5 分钟时钟差）。重复请求号被拒，超限只以
+`CallError` 的 `RESOURCE_EXHAUSTED` 拒绝该请求，隧道继续可用；连接断开后计数与缓冲清零。
 gRPC 的接收消息上限高于单个请求体上限，使略超限的帧仍由帧处理器返回 `CallError`，而不是在
 传输层拆掉整条隧道。
 
@@ -669,7 +669,7 @@ AGENTS.md §6 要求每个 shell/qrexec 服务覆盖空输入、非法 service/p
 | `qubesair.GrpcProxy`、`qubesair.ConnectTCP`、`qubesair.IssueRelayCert`、`qubesair.RemoteEndpoints`、`qubesair.UnlockData`、`qubes.GetAppmenus`、`qubes.StartApp` | `make qrexec-test`（`scripts/test-qrexec-services.sh`） |
 | `qubesair.Exec`、`qubesair.FileCopy`、`qubesair.Ping`、`qubesair.RekeyData` | `console/backend/internal/agent/*_service_test.go`、`invoker_test.go` |
 | 桌面 broker、`qubes-desktop-run` 与 GIO | `internal/desktop` 的 Go 测试；`make agent-deb-test` 运行已安装包的 Linux peer UID、GIO 与 Xvfb 集成测试（`remote/tests/`） |
-| `qubesair.SSHProxy` | **未覆盖**：它对 target 和 service 不做字符白名单（只靠 qrexec 自身的参数字符限制），service 经 ssh 在远端由 shell 解析；删除还是加固尚未决定 |
+| `qubesair.SSHProxy` | **未覆盖**：它对 target 和 service 不做字符白名单（只靠 qrexec 自身的参数字符限制），service 经 ssh 在远端由 shell 解析；删除还是加固尚未决定。dom0 policy 的 B 段已删除直接调用的 `allow`，只保留 `deny`（RemoteVM 改写不重新评估 policy）；`qubesair.GrpcProxy` 同样没有直接调用放行，`scripts/test-qrexec-services.sh` 会检查 policy 不出现允许直接调用的规则 |
 
 shell 套件在 `env -i` 与只含桩命令和少量无害工具的 PATH 下执行服务副本，宿主机上真实的
 cryptsetup、mount、systemd-run、qubesdb-read 不可达。桩命令记录每次调用的 argv、环境和 stdin，

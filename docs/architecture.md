@@ -92,9 +92,11 @@ RemoteVM 不是一台本地 VM，而是一条包含 `relayvm`、`transport_rpc` 
 > `console/backend/internal/service/agentunlock.go`（`:145-156`、`:266-294`）。
 > 运维默认值与 LUKS/DEK 相关的取值见[运行期默认值与数据库结构](runtime-defaults.md)。
 
-> **dom0 policy 授权的服务多于上表**：`dom0-scripts/policy.d/30-qubes-air.policy` 另外授权
-> `qubesair.Status`（第 48 行）、`qubesair.Deploy`（第 54 行）、`qubesair.SSHProxy`（第 68、71 行）、
-> `qubesair.VaultRead`（第 88 行）、`qubesair.GetCredential`（第 121 行）。
+> **dom0 policy 里还有上表未列的规则**：`dom0-scripts/policy.d/30-qubes-air.policy` 另外放行
+> `qubesair.Status`（第 49 行）、`qubesair.Deploy`（第 55 行）、
+> `qubesair.VaultRead`（第 88 行）、`qubesair.GetCredential`（第 121 行），并在 B 段显式拒绝
+> 任何 qube 直接调用 Relay 上的 `qubesair.SSHProxy`（第 71 行；RemoteVM 改写不重新评估 policy，
+> 不需要也不能为它写 `allow`）。
 > 其中只有 `qubesair.SSHProxy` 有实现（`relay/transport/qubesair.SSHProxy`）。其余四个服务的脚本
 > **既不在本仓库，也不在 `qubes-salt-config`**：在它的 `v0.1.0`（`db1b68d`）与 `main`（`464ef0f`）
 > 上 `git grep` 都找不到这四个服务的脚本，它的 `salt/config.jinja` 还写明 `qubesair.Status` 尚未实现。

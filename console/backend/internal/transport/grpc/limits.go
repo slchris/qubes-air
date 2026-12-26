@@ -26,10 +26,10 @@ const (
 	// CallError instead of tearing down the tunnel. It stays within the
 	// per-tunnel byte budget plus envelope headroom.
 	tunnelMaxMessageBytes = tunnelMaxPendingBytes + 64<<10
-	// tunnelMaxCallDuration caps one forward call independently of the caller's
-	// clock. Caller-supplied deadlines in request headers are ignored, so a
-	// skewed peer clock cannot cut a healthy call short; callers still enforce
-	// their own shorter timeouts locally.
+	// tunnelMaxCallDuration matches the longest caller deadline (relay-call's
+	// 180s). Shorter future caller deadlines are still honored, while past
+	// deadlines from a fast peer clock are ignored so they cannot cut a healthy
+	// call short.
 	tunnelMaxCallDuration = 180 * time.Second
 )
 
@@ -84,11 +84,19 @@ var (
 	errPendingBytesExceeded   = errors.New("tunnel pending data exceeds the size limit")
 )
 
-// callContext bounds one forward call to the longest tunnel budget instead of
-// an unbounded context. It deliberately ignores RequestHeader.deadline_unix_ms:
-// that value is an absolute timestamp from the caller's clock, and a peer whose
-// clock runs fast would make every call expire immediately. Callers enforce
-// their own shorter deadlines locally.
-func callContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithDeadline(parent, time.Now().Add(tunnelMaxCallDuration))
+// callContext bounds one forward call. A caller-supplied deadline is honored
+// when it is sooner and still in the future; otherwise the call gets the
+// longest existing caller budget, never an unbounded tunnel context. Deadlines
+// already in the past are treated as caller clock skew rather than immediate
+// expiry, so a peer whose clock runs fast cannot cut a healthy call short.
+// Callers still enforce their own shorter deadlines locally.
+func callContext(parent context.Context, deadlineUnixMs int64) (context.Context, context.CancelFunc) {
+	now := time.Now()
+	deadline := now.Add(tunnelMaxCallDuration)
+	if deadlineUnixMs > 0 {
+		if requested := time.UnixMilli(deadlineUnixMs); requested.After(now) && requested.Before(deadline) {
+			deadline = requested
+		}
+	}
+	return context.WithDeadline(parent, deadline)
 }

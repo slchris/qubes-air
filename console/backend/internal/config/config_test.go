@@ -12,7 +12,7 @@ import (
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
 
-	assert.Equal(t, "0.0.0.0", cfg.Server.Host)
+	assert.Equal(t, "127.0.0.1", cfg.Server.Host)
 	assert.Equal(t, 8080, cfg.Server.Port)
 	assert.False(t, cfg.Server.TLS.Enabled)
 	assert.Equal(t, "./qubes-air.db", cfg.Database.DSN)
@@ -21,7 +21,7 @@ func TestDefaultConfig(t *testing.T) {
 
 func TestConfig_Address(t *testing.T) {
 	cfg := DefaultConfig()
-	assert.Equal(t, "0.0.0.0:8080", cfg.Address())
+	assert.Equal(t, "127.0.0.1:8080", cfg.Address())
 
 	cfg.Server.Host = "127.0.0.1"
 	cfg.Server.Port = 9090
@@ -71,6 +71,16 @@ func TestConfig_Validate(t *testing.T) {
 			name: "production with token, real key and restricted CORS is valid",
 			modify: func(c *Config) {
 				c.Server.Production = true
+				c.Auth.APIToken = "prod-token"
+				c.Security.EncryptionKey = "0123456789abcdef0123456789abcdef"
+				c.CORS.AllowedOrigins = []string{"https://console.local"}
+			},
+			wantErr: false,
+		},
+		{
+			name: "non-loopback with token, real key and restricted CORS is valid",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
 				c.Auth.APIToken = "prod-token"
 				c.Security.EncryptionKey = "0123456789abcdef0123456789abcdef"
 				c.CORS.AllowedOrigins = []string{"https://console.local"}
@@ -131,23 +141,123 @@ func TestConfig_Validate(t *testing.T) {
 	}
 }
 
+func TestConfig_BindExposureGuard(t *testing.T) {
+	tests := []struct {
+		name        string
+		modify      func(*Config)
+		wantErr     bool
+		wantContain []string
+	}{
+		{
+			name:   "loopback keeps development defaults",
+			modify: func(c *Config) {},
+		},
+		{
+			name:   "localhost is loopback",
+			modify: func(c *Config) { c.Server.Host = "localhost" },
+		},
+		{
+			name:   "ipv6 loopback is loopback",
+			modify: func(c *Config) { c.Server.Host = "::1" },
+		},
+		{
+			name: "salt-deployed non-loopback with token, key and CORS starts",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+				c.Auth.APIToken = "salt-token"
+				c.Security.EncryptionKey = "0123456789abcdef0123456789abcdef"
+				c.CORS.AllowedOrigins = []string{"https://console.example"}
+			},
+		},
+		{
+			name: "non-loopback without token names the missing token",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+				c.Security.EncryptionKey = "0123456789abcdef0123456789abcdef"
+				c.CORS.AllowedOrigins = []string{"https://console.example"}
+			},
+			wantErr:     true,
+			wantContain: []string{"auth.api_token", "QUBES_AIR_API_TOKEN"},
+		},
+		{
+			name: "non-loopback with development key names the missing key",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+				c.Auth.APIToken = "salt-token"
+				c.CORS.AllowedOrigins = []string{"https://console.example"}
+			},
+			wantErr:     true,
+			wantContain: []string{"development encryption key", "security.encryption_key"},
+		},
+		{
+			name: "non-loopback with wildcard CORS names the missing CORS restriction",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+				c.Auth.APIToken = "salt-token"
+				c.Security.EncryptionKey = "0123456789abcdef0123456789abcdef"
+			},
+			wantErr:     true,
+			wantContain: []string{"cors.allowed_origins", "*"},
+		},
+		{
+			name: "non-loopback names every missing control",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+			},
+			wantErr:     true,
+			wantContain: []string{"auth.api_token", "development encryption key", "cors.allowed_origins"},
+		},
+		{
+			name: "explicit dev switch allows insecure non-loopback bind",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+				c.Server.AllowInsecureBind = true
+			},
+		},
+		{
+			name: "production hardening still applies with the dev switch",
+			modify: func(c *Config) {
+				c.Server.Host = "0.0.0.0"
+				c.Server.AllowInsecureBind = true
+				c.Server.Production = true
+			},
+			wantErr:     true,
+			wantContain: []string{"server.production"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			tt.modify(cfg)
+			err := cfg.Validate()
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, want := range tt.wantContain {
+				assert.ErrorContains(t, err, want)
+			}
+		})
+	}
+}
+
+func TestConfig_AllowInsecureBindFromEnv(t *testing.T) {
+	t.Setenv("QUBES_AIR_HOST", "0.0.0.0")
+	t.Setenv("QUBES_AIR_ALLOW_INSECURE_BIND", "true")
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.True(t, cfg.Server.AllowInsecureBind)
+	assert.Equal(t, "0.0.0.0", cfg.Server.Host)
+}
+
 func TestConfig_LoadFromEnv(t *testing.T) {
-	originalHost := os.Getenv("QUBES_AIR_HOST")
-	originalPort := os.Getenv("QUBES_AIR_PORT")
-	originalDSN := os.Getenv("QUBES_AIR_DATABASE_DSN")
-	originalOrigins := os.Getenv("QUBES_AIR_CORS_ORIGINS")
-
-	defer func() {
-		os.Setenv("QUBES_AIR_HOST", originalHost)
-		os.Setenv("QUBES_AIR_PORT", originalPort)
-		os.Setenv("QUBES_AIR_DATABASE_DSN", originalDSN)
-		os.Setenv("QUBES_AIR_CORS_ORIGINS", originalOrigins)
-	}()
-
-	os.Setenv("QUBES_AIR_HOST", "192.168.1.1")
-	os.Setenv("QUBES_AIR_PORT", "9999")
-	os.Setenv("QUBES_AIR_DATABASE_DSN", "/data/test.db")
-	os.Setenv("QUBES_AIR_CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")
+	t.Setenv("QUBES_AIR_HOST", "192.168.1.1")
+	t.Setenv("QUBES_AIR_PORT", "9999")
+	t.Setenv("QUBES_AIR_DATABASE_DSN", "/data/test.db")
+	t.Setenv("QUBES_AIR_CORS_ORIGINS", "http://localhost:3000,http://localhost:5173")
+	t.Setenv("QUBES_AIR_API_TOKEN", "env-token")
+	t.Setenv("QUBES_AIR_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef")
 
 	cfg, err := Load("")
 	require.NoError(t, err)
@@ -157,6 +267,7 @@ func TestConfig_LoadFromEnv(t *testing.T) {
 	assert.Equal(t, "/data/test.db", cfg.Database.DSN)
 	assert.Contains(t, cfg.CORS.AllowedOrigins, "http://localhost:3000")
 	assert.Contains(t, cfg.CORS.AllowedOrigins, "http://localhost:5173")
+	assert.Equal(t, "env-token", cfg.Auth.APIToken)
 }
 
 func TestConfig_LoadFromFile(t *testing.T) {
@@ -179,6 +290,12 @@ cors:
   allowed_origins:
     - "https://example.com"
     - "https://app.example.com"
+
+security:
+  encryption_key: "0123456789abcdef0123456789abcdef"
+
+auth:
+  api_token: "file-token"
 `
 	_, err = tmpFile.WriteString(configContent)
 	require.NoError(t, err)

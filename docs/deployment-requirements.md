@@ -3,10 +3,11 @@
 更新：2026-09-26。本文是"单操作者自用生产"（A 档）的**部署硬要求与核对清单**：它规定部署方
 必须显式满足什么，各控制自身的实现细节见 [P0 安全控制](security-controls.md)，本文不重复。
 
-写这份清单的原因是：下面每一条**默认都不满足**，而且代码不会替你拒绝启动——例外是第 2 条
-（`QUBES_AIR_PRODUCTION` 会让三类危险配置直接启动失败），以及**同一数据库上的第二个 console**：
-启动时取的 `flock(2)` 单实例锁若已被别的进程持有，第二个进程会拒绝启动并报出锁文件路径与持锁 pid
-（默认锁文件 `<database.dsn>.lock`，见 [runtime-defaults](runtime-defaults.md) UD-1i）。所以
+写这份清单的原因是：下面每一条**默认都不满足**，而且多数代码不会替你拒绝启动——例外是第 2 条
+（`QUBES_AIR_PRODUCTION` 会让三类危险配置直接启动失败）、第 1 条的非 loopback 监听检查（缺 API token、
+仍用内置开发加密密钥或 CORS 为 `*` 时拒绝启动，仅有显式开发开关放行），以及**同一数据库上的第二个
+console**：启动时取的 `flock(2)` 单实例锁若已被别的进程持有，第二个进程会拒绝启动并报出锁文件路径与
+持锁 pid（默认锁文件 `<database.dsn>.lock`，见 [runtime-defaults](runtime-defaults.md) UD-1i）。所以
 "只跑一个实例"不再是需要部署方自己记住的约定；反过来，**不要**再把两个 console 指向同一数据库当作
 可行部署方式。"怎么核对"列的端口按你的 `server.port` 替换，命令都在 console 主机上执行。
 
@@ -14,8 +15,8 @@
 
 | # | 要求 | 不满足会怎样 | 怎么核对 |
 |---|---|---|---|
-| 1 | **对外监听必须是 TLS，或只监听 loopback**（`server.host: 127.0.0.1`） | 默认 `0.0.0.0:8080` 是**明文 HTTP**，登录态与 API token 走网络可被读取；`Production` 模式**不会**因为明文而拒绝启动 | 启动日志的 `Listen:` 与 `TLS:` 两行；`ss -ltnp \| grep <port>` 看监听地址是否落在 `127.0.0.1`；`curl -sI http://<host>:<port>/health` 从另一台机器应连不上（若只监听 loopback）。**参考部署已满足这条**：`qubes-salt-config` 的 `listen` 默认就是 loopback，并写明"控制台没有 TLS，token 是唯一屏障，绑 `0.0.0.0` 等于把未加密控制面发布给整个 LAN，走 SSH 端口转发访问"（`salt/config.jinja` 第 168-171 行） |
-| 2 | **`QUBES_AIR_PRODUCTION=true`** | 空 API token（鉴权关闭）、内置开发加密密钥、通配 CORS 只会打 `SECURITY WARNING` 而继续运行；打开后这三类直接拒绝启动 | 故意留空 `QUBES_AIR_API_TOKEN` 启动，**必须失败**；启动日志不应出现 `SECURITY WARNING` 三连 |
+| 1 | **对外监听必须是 TLS，或只监听 loopback**（默认 `server.host: 127.0.0.1`） | 默认只监听 `127.0.0.1:8080`（明文 HTTP，仅本机可达）。改成非 loopback 地址时，缺 API token、仍用内置开发加密密钥、或 CORS 为 `*`，三者任一未满足即拒绝启动并在错误里写明缺项；三项都满足后**仍是明文 HTTP**（token 与登录态走明文网络），`Production` 也**不会**因为明文拒绝启动，所以对外仍须 TLS 或退回 loopback。仅显式 `server.allow_insecure_bind` / `QUBES_AIR_ALLOW_INSECURE_BIND=true`（`docker-compose.yml` 的一次性开发栈）可绕过三项检查 | 启动日志的 `Listen:` 与 `TLS:` 两行；`ss -ltnp \| grep <port>` 看监听地址是否落在 `127.0.0.1`；`curl -sI http://<host>:<port>/health` 从另一台机器应连不上（若只监听 loopback）。非 loopback 启动失败的错误应指出缺少的 token/密钥/CORS 项；不要设置 `QUBES_AIR_ALLOW_INSECURE_BIND`。**参考部署已满足这条**：`qubes-salt-config` 的 `listen` 默认就是 loopback，并写明"控制台没有 TLS，token 是唯一屏障，绑 `0.0.0.0` 等于把未加密控制面发布给整个 LAN，走 SSH 端口转发访问"（`salt/config.jinja` 第 168-171 行） |
+| 2 | **`QUBES_AIR_PRODUCTION=true`** | 空 API token（鉴权关闭）、内置开发加密密钥、通配 CORS 在 loopback 下只会打 `SECURITY WARNING` 而继续运行；打开后这三类直接拒绝启动，行为不变（`allow_insecure_bind` 不能绕过生产校验） | 故意留空 `QUBES_AIR_API_TOKEN` 启动，**必须失败**；启动日志不应出现 `SECURITY WARNING` 三连 |
 | 3 | **session cookie 的 `Secure` 属性**（与要求 1 是同一件事的两面） | `secure` 直接绑在 `server.tls.enabled` 上，**没有**单独的开关：TLS 终结在反代时 console 看到的是明文请求，cookie 就不会带 `Secure`，浏览器可能明文回传登录态 | 登录后看响应头是否 `Set-Cookie: ...; Secure`。反代终结 TLS 的场景满足不了这条，所以要求 1 才要求 TLS 由 console 自己终结、或只监听 loopback |
 | 4 | **独立 API token 并按用途分权** | 与浏览器登录共用一个全权 token，任何脚本泄露都等于全权泄露 | 用 scoped token 调 `/api/v1/*`：越权的对象应得 403 而不是 200，且审计里能看到被拒的 scope |
 | 5 | **32 字节加密密钥 / 版本化 keyring 的保管** | 数据库备份**只含密文**，恢复时缺 keyring 等于备份不可用；丢失 `qubes-air-luks-master` 会让尚未迁移的旧加密盘无法解锁 | 按[凭据与轮换](credential-vault.md)核对：密钥不在仓库、不与备份同介质存放，且恢复演练时真的能用它解开一份备份 |
@@ -39,7 +40,7 @@
 - **bootstrap 的对端认证完全建立在 token 上**（要求 9）：console 用 token 派生的公钥 pin 认证 agent，读到 token 即可冒充；这一步不再依赖网段可信，但依赖 token 不外泄。
 - **库内审计是有界副本**（要求 6）：`audit_events` 保留 90 天、每类有行数上限，429 与未认证且未成功的请求被抽样；逐条完整与防篡改的留存仍只有 stderr 日志。
 - **session 存内存**（要求 7）：重启即失效；这是运维预期，不一定要改。
-- **明文 HTTP 是默认值**（要求 1）：TLS 是可选配置，默认关闭。
+- **默认在 loopback 上明文 HTTP**（要求 1）：TLS 是可选配置，默认关闭。默认绑定 127.0.0.1 不是对外暴露的替代品：非 loopback 监听只额外强制了 API token、真实加密密钥和受限 CORS，并不启用 TLS。
 
 ## 3. 与其它文档的关系
 
