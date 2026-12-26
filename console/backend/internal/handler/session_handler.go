@@ -82,7 +82,7 @@ type sessionLoginRequest struct {
 func (h *SessionHandler) Login(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var req sessionLoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}

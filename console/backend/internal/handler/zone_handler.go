@@ -105,7 +105,7 @@ func (h *ZoneHandler) GetByID(c *gin.Context) {
 // Create handles POST /zones.
 func (h *ZoneHandler) Create(c *gin.Context) {
 	var req models.ZoneCreateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}
@@ -124,7 +124,7 @@ func (h *ZoneHandler) Update(c *gin.Context) {
 	id := c.Param("id")
 
 	var req models.ZoneUpdateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}

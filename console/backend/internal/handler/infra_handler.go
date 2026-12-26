@@ -68,8 +68,8 @@ func (h *InfraHandler) Get(c *gin.Context) {
 // Create creates a new infrastructure provider.
 func (h *InfraHandler) Create(c *gin.Context) {
 	var req models.InfraCreateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 
@@ -87,8 +87,8 @@ func (h *InfraHandler) Update(c *gin.Context) {
 	id := c.Param("id")
 
 	var req models.InfraUpdateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 

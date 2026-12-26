@@ -121,7 +121,7 @@ func (h *QubeHandler) GetByID(c *gin.Context) {
 // Create handles POST /qubes.
 func (h *QubeHandler) Create(c *gin.Context) {
 	var req models.QubeCreateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}
@@ -142,7 +142,7 @@ func (h *QubeHandler) Update(c *gin.Context) {
 	id := c.Param("id")
 
 	var req models.QubeUpdateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}
@@ -185,7 +185,7 @@ func (h *QubeHandler) Purge(c *gin.Context) {
 	var req struct {
 		Confirm string `json:"confirm"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}

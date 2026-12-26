@@ -64,7 +64,7 @@ func (h *SettingsHandler) Get(c *gin.Context) {
 // is refused with 400 and changes nothing.
 func (h *SettingsHandler) Update(c *gin.Context) {
 	var settings models.Settings
-	if err := c.ShouldBindJSON(&settings); err != nil {
+	if err := bindJSON(c, &settings); err != nil {
 		respondError(c, http.StatusBadRequest, err)
 		return
 	}
