@@ -141,24 +141,6 @@ func (a *queryStatAccum) add(duration time.Duration, rows int64, failed bool) {
 	a.next = (a.next + 1) % len(a.durations)
 }
 
-func classifySQLiteError(err error) (busy, lockWait bool) {
-	if err == nil {
-		return false, false
-	}
-	var se sqlite3.Error
-	if !errors.As(err, &se) {
-		return false, false
-	}
-	switch se.Code {
-	case sqlite3.ErrBusy:
-		return true, true
-	case sqlite3.ErrLocked:
-		return false, true
-	default:
-		return false, false
-	}
-}
-
 func (m *queryMetrics) snapshot() QueryMetricsSnapshot {
 	m.mu.Lock()
 	stats := make([]QueryStat, 0, len(m.stats))
@@ -277,14 +259,6 @@ type metricConn struct {
 	driver.Conn
 	m           *queryMetrics
 	busyTimeout time.Duration
-}
-
-func isRetryableLockError(err error) bool {
-	var se sqlite3.Error
-	if !errors.As(err, &se) {
-		return false
-	}
-	return se.Code == sqlite3.ErrBusy && se.ExtendedCode != sqlite3.ErrBusySnapshot
 }
 
 type busyBackoff struct {
