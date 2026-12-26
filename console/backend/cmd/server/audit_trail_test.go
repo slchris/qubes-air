@@ -447,12 +447,13 @@ func TestAuditTrailIsPersistedThroughTheRealWiring(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = gin.TestMode
 	cfg.Database.DSN = filepath.Join(t.TempDir(), "console.db")
+	cfg.Orchestrator.ProxmoxAllowedHosts = []string{"proxmox.local"}
 	deps, err := initDependencies(cfg)
 	require.NoError(t, err)
 	router := setupRouter(cfg, deps)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/zones",
-		strings.NewReader(`{"name":"zone-audit","type":"`+string(models.ZoneTypeProxmox)+`"}`))
+		strings.NewReader(`{"name":"zone-audit","type":"`+string(models.ZoneTypeProxmox)+`","config":{"endpoint":"https://proxmox.local:8006"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)

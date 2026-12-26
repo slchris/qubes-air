@@ -34,6 +34,8 @@ docker compose up
    复用 `docker-compose.yml` 的开发值。
    启用真实编排前，配置 guest 可达的 `QUBES_AIR_AGENT_REVOCATION_URL`；使用 SSH snippet
    上传时配置已核验的 known_hosts，私有 PVE CA 通过 Zone `config.proxmox.ca_pem` 提供。
+   升级已有部署前先填写 `orchestrator.proxmox_allowed_hosts`（或 `QUBES_AIR_PROXMOX_ALLOWED_HOSTS`），
+   列出允许接收 Proxmox 凭据的主机名、IP 或网段；名单为空会拒绝所有 Proxmox endpoint。
    具体要求见[安全控制](security-controls.md)。
 5. 在 Web UI 中依次创建 Infrastructure、Credential、Zone 和 Qube。
 6. 等待 provision job 完成，并确认 Qube 的 `agent_health` 变为 `healthy`。

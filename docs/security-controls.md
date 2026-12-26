@@ -686,6 +686,24 @@ daemon 不 unlink socket，停止后的清理由 systemd RuntimeDirectory 管理
 公共 CA 使用系统信任库；私有 CA 可写入 Zone 的 `config.proxmox.ca_pem`（只含公共证书）。
 endpoint 的主机名或 IP 必须存在于服务器证书 SAN，不能用关闭验证修复名称不匹配。
 
+凭据发送目标另由显式 allowlist 限制：
+
+```yaml
+orchestrator:
+  proxmox_allowed_hosts:
+    - pve.example.test
+    - 192.168.1.10
+    - 10.31.0.0/24
+```
+
+对应环境变量为 `QUBES_AIR_PROXMOX_ALLOWED_HOSTS`（逗号分隔）。创建和更新 Zone 时校验
+Proxmox `config.endpoint`：必须是 `https`，不带用户名、query 和 fragment，主机必须在名单里。
+读取凭据之前解析器再校验一次，所以升级前已存在的 Zone 也受同一检查约束；资源执行器与容量
+调度器共用这一解析器，任何会发出 Proxmox 凭据的路径都不会绕过。名单为空时拒绝所有 Proxmox
+endpoint；私网地址也必须逐项写明。CIDR 只匹配直接写成 IP 的 endpoint，DNS 主机名必须逐个
+列出。拒绝信息写明配置项与需要加入的主机名。启动日志会列出不在名单里的已有 Zone，因此**升级前
+必须先填好该名单**，再升级 Console，否则已有 Zone 的容量、编排与置备会失败关闭。
+
 SSH 上传配置：
 
 ```yaml

@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/repository"
+	"github.com/slchris/qubes-air/console/internal/zoneendpoint"
 )
 
 // Service errors.
@@ -79,6 +81,9 @@ type ZoneServiceImpl struct {
 	// credentialRefs checks every credential_id a create or update writes.
 	// Nil admits none: a config that names a credential is refused.
 	credentialRefs ZoneCredentialRefs
+	// proxmoxAllowedHosts is the destination allowlist for Proxmox endpoints.
+	// Nil admits none.
+	proxmoxAllowedHosts *hostallowlist.Allowlist
 }
 
 // ZoneServiceOption customizes a ZoneServiceImpl.
@@ -87,6 +92,12 @@ type ZoneServiceOption func(*ZoneServiceImpl)
 // WithCredentialRefs lets zones reference credentials, checked against refs.
 func WithCredentialRefs(refs ZoneCredentialRefs) ZoneServiceOption {
 	return func(s *ZoneServiceImpl) { s.credentialRefs = refs }
+}
+
+// WithProxmoxAllowedHosts restricts Proxmox zone endpoints to the configured
+// host allowlist.
+func WithProxmoxAllowedHosts(allowed *hostallowlist.Allowlist) ZoneServiceOption {
+	return func(s *ZoneServiceImpl) { s.proxmoxAllowedHosts = allowed }
 }
 
 // NewZoneService creates a new ZoneService.
@@ -113,6 +124,9 @@ func (s *ZoneServiceImpl) Create(ctx context.Context, req *models.ZoneCreateRequ
 		return nil, err
 	}
 	if err := s.requireAdapter(req.Type); err != nil {
+		return nil, err
+	}
+	if err := s.validateProxmoxEndpoint(req.Type, req.Config); err != nil {
 		return nil, err
 	}
 	if err := s.checkCredentialRefs(ctx, req.Config); err != nil {
@@ -151,6 +165,19 @@ func validateZoneCreateRequest(req *models.ZoneCreateRequest) error {
 		}
 	}
 
+	return nil
+}
+
+// validateProxmoxEndpoint refuses a Proxmox zone whose endpoint is not an
+// allowed HTTPS destination. The same check runs in the credential resolver so
+// rows written before the allowlist existed cannot exfiltrate a secret either.
+func (s *ZoneServiceImpl) validateProxmoxEndpoint(zoneType models.ZoneType, cfg models.ZoneConfig) error {
+	if zoneType != models.ZoneTypeProxmox {
+		return nil
+	}
+	if err := zoneendpoint.Validate(cfg.Endpoint, s.proxmoxAllowedHosts); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidZoneConfig, err)
+	}
 	return nil
 }
 
@@ -218,6 +245,9 @@ func (s *ZoneServiceImpl) update(ctx context.Context, id string, req *models.Zon
 	if req.Config != nil {
 		if keepConnection && connectionOf(*req.Config) != connectionOf(zone.Config) {
 			return nil, ErrZoneConnectionLocked
+		}
+		if err := s.validateProxmoxEndpoint(zone.Type, *req.Config); err != nil {
+			return nil, err
 		}
 		if err := s.checkCredentialRefs(ctx, *req.Config); err != nil {
 			return nil, err
