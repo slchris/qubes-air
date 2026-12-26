@@ -397,6 +397,30 @@ func TestTunnelIgnoresPastCallerDeadline(t *testing.T) {
 	assert.Zero(t, activeCallCount(sess))
 }
 
+func TestTunnelIgnoresFutureCallerDeadline(t *testing.T) {
+	inv := &blockingInvoker{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	sess, stream := newLimitSession(t, context.Background(), inv, defaultTunnelLimits())
+	hdr := requestHeaderFrame("future-deadline", pb.Direction_LOCAL_TO_REMOTE, "qubesair.Ping", "relay", "remote-dev",
+		time.Now().Add(120*time.Millisecond).UnixMilli())
+	require.NoError(t, sess.dispatch(hdr))
+	require.NoError(t, sess.dispatch(eosFrame("future-deadline", streamRequest)))
+	waitEntered(t, inv, 1)
+
+	// Stay past the caller-supplied deadline: a skewed peer clock must not cut
+	// a healthy call short, so the call keeps running and reports no error.
+	time.Sleep(300 * time.Millisecond)
+	assert.Empty(t, frameErrorCode(stream.frames(), "future-deadline"))
+	assert.Equal(t, 1, activeCallCount(sess))
+
+	close(inv.release)
+	stream.waitFor(t, 3*time.Second, func(f *pb.Frame) bool {
+		return f.GetRequestId() == "future-deadline" && f.GetEos() != nil && f.GetEos().GetStreamId() == streamResponse
+	})
+	assert.Empty(t, frameErrorCode(stream.frames(), "future-deadline"))
+	sess.wg.Wait()
+	assert.Zero(t, activeCallCount(sess))
+}
+
 func TestTunnelCallTimeoutIsReportedPerRequest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
