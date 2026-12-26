@@ -387,7 +387,7 @@ func TestZoneReferencingAConsoleRowSendsNothing(t *testing.T) {
 	repo, certs := newLookupStore(t)
 	db := certTestDB(t)
 	zones := repository.NewZoneRepository(db)
-	resolve := NewZoneCredentialResolver(zones, repo)
+	resolve := NewZoneCredentialResolver(zones, repo, testProxmoxAllowlist(t))
 	keys := NewDataKeyManager(repo)
 
 	for i := range 5 {

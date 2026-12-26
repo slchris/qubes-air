@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/slchris/qubes-air/console/internal/audit"
 	"github.com/slchris/qubes-air/console/internal/handler"
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/provider"
 	"github.com/slchris/qubes-air/console/internal/repository"
@@ -64,8 +65,13 @@ func (f zoneFleet) api(t *testing.T, store credentialStore) (*gin.Engine, func()
 	require.NoError(t, registry.Register(models.ZoneTypeProxmox, func(context.Context, *models.Zone) (provider.Adapter, error) {
 		return nil, errors.New("never built in this test")
 	}))
+	allowed, err := hostallowlist.New([]string{
+		"zone-a.example", "zone-b.example", "attacker.example", "pve-new.example", "c.example",
+	})
+	require.NoError(t, err)
 	zoneSvc := service.NewZoneService(f.zones, store.qubes, registry,
-		service.WithCredentialRefs(service.NewCredentialService(store.repo)))
+		service.WithCredentialRefs(service.NewCredentialService(store.repo)),
+		service.WithProxmoxAllowedHosts(allowed))
 	r, buf, _ := auditedAPIWith(t, nil, func(v1 *gin.RouterGroup) {
 		handler.NewZoneHandler(zoneSvc).RegisterRoutes(v1)
 	})
