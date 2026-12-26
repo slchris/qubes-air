@@ -6,7 +6,7 @@ export interface BundleBudgetPluginOptions {
 }
 
 export function createBundleBudgetPlugin(options: BundleBudgetPluginOptions = {}) {
-  let buildFailed = false
+  let checked = false
   const run =
     options.run ??
     (() => {
@@ -17,14 +17,9 @@ export function createBundleBudgetPlugin(options: BundleBudgetPluginOptions = {}
   return {
     name: 'bundle-size-budget',
     apply: 'build' as const,
-    buildEnd(error?: Error) {
-      if (error) buildFailed = true
-    },
-    renderError() {
-      buildFailed = true
-    },
-    closeBundle() {
-      if (buildFailed) return
+    writeBundle() {
+      if (checked) return
+      checked = true
       run()
     },
   }

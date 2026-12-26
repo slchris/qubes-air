@@ -70,6 +70,12 @@ describe('rum route labels', () => {
     expect(routeForLocation('#settings')).toBeNull()
     expect(routeForLocation('#/qubes/secret?token=1')).toBeNull()
   })
+
+  it('ignores hashes that name Object.prototype properties', () => {
+    for (const hash of ['#constructor', '#toString', '#__proto__']) {
+      expect(routeForLocation(hash)).toBeNull()
+    }
+  })
 })
 
 describe('rum sampling and ratings', () => {
@@ -160,6 +166,18 @@ describe('rum metric summaries', () => {
       attribution: { event: 'click', element: 'button#save', inputDelay: 20, processingTime: 60, presentationDelay: 40 },
     })
     expect(inpSummary([])).toBeNull()
+  })
+
+  it('ignores interactionId 0 hover events and still accepts first-input', () => {
+    for (const name of ['pointerenter', 'mouseenter', 'pointerout', 'mouseout']) {
+      const hover = { entryType: 'event', interactionId: 0, duration: 320, startTime: 1, name }
+      expect(inpSummary([hover]), name).toBeNull()
+    }
+    expect(
+      inpSummary([
+        { entryType: 'first-input', interactionId: 0, duration: 16, startTime: 9, name: 'pointerdown' },
+      ])?.value,
+    ).toBe(16)
   })
 })
 

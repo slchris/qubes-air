@@ -62,22 +62,24 @@ describe('bundle-size budget', () => {
     }
   })
 
-  it('skips the budget check when the build itself failed', () => {
+  it('runs the budget check only after output has been written', () => {
     const failedRun = vi.fn()
     const failed = createBundleBudgetPlugin({ run: failedRun })
-    failed.buildEnd(new Error('transform failed'))
-    failed.closeBundle()
-    expect(failedRun).not.toHaveBeenCalled()
-
-    const rendered = createBundleBudgetPlugin({ run: failedRun })
-    rendered.renderError()
-    rendered.closeBundle()
+    if ('buildEnd' in failed && typeof failed.buildEnd === 'function') {
+      failed.buildEnd(new Error('transform failed'))
+    }
+    if ('renderError' in failed && typeof failed.renderError === 'function') {
+      failed.renderError()
+    }
+    if ('closeBundle' in failed && typeof failed.closeBundle === 'function') {
+      failed.closeBundle()
+    }
     expect(failedRun).not.toHaveBeenCalled()
 
     const passedRun = vi.fn()
     const passed = createBundleBudgetPlugin({ run: passedRun })
-    passed.buildEnd(undefined)
-    passed.closeBundle()
+    passed.writeBundle()
+    passed.writeBundle()
     expect(passedRun).toHaveBeenCalledTimes(1)
   })
 })

@@ -22,10 +22,10 @@ LCP/CLS 由 `PerformanceObserver` 采集，INP 通过点击一次侧栏按钮（
 
 | 路由 | Initial JS raw (B) | Initial JS gzip (B) | 总传输 gzip (B) | LCP (ms) | INP (ms) | CLS |
 |---|---:|---:|---:|---:|---:|---:|
-| `/` | 157003 | 54051 | 63046 | 80 | 16 | 0 |
-| `/qubes` | 157003 | 54051 | 63046 | 68 | 16 | 0 |
-| `/monitoring` | 157003 | 54051 | 63046 | 64 | 16 | 0 |
-| `/jobs` | 157003 | 54051 | 63046 | 64 | 16 | 0 |
+| `/` | 157873 | 54379 | 63374 | 80 | 16 | 0 |
+| `/qubes` | 157873 | 54379 | 63374 | 68 | 16 | 0 |
+| `/monitoring` | 157873 | 54379 | 63374 | 64 | 16 | 0 |
+| `/jobs` | 157873 | 54379 | 63374 | 64 | 16 | 0 |
 
 - 总传输 gzip 包含上述 JS 和 8995 B gzip 的 CSS，不含 HTML；分 chunk 独立 gzip 后求和。
 - 四次运行的 LCP 元素都是 `p`（会话检查/占位文本），`loadTime=0`、`renderTime≈startTime`，
@@ -74,10 +74,10 @@ LCP/CLS 由 `PerformanceObserver` 采集，INP 通过点击一次侧栏按钮（
 
 | 项目 | 预算 (B) | 当前 (B) |
 |---|---:|---:|
-| Initial JS gzip | 65536 | 54051 |
-| Initial JS raw | 184320 | 157003 |
+| Initial JS gzip | 65536 | 54379 |
+| Initial JS raw | 184320 | 157873 |
 | CSS gzip | 16384 | 8995 |
-| 总传输 gzip | 98304 | 63046 |
+| 总传输 gzip | 98304 | 63374 |
 
 超预算时脚本输出失败项并以非零退出；`vite.config.ts` 在 build 完成后调用它，
 `npm run build`、`make frontend-check` 与现有 CI Build/Release 流程因此都会拦截回归。

@@ -48,7 +48,7 @@ const THRESHOLDS: Record<VitalName, [number, number]> = {
 
 export function routeForLocation(location: string): MainRoute | null {
   const key = location.replace(/^#/, '').replace(/^\/+/, '')
-  return ROUTES[key] ?? null
+  return Object.hasOwn(ROUTES, key) ? ROUTES[key] : null
 }
 
 export function ratingFor(name: VitalName, value: number): VitalRating {
@@ -154,21 +154,10 @@ export function clsSummary(entries: Array<Record<string, any>>): VitalSummary | 
   }
 }
 
-const NON_INTERACTION_EVENTS = new Set([
-  'pointermove',
-  'pointerover',
-  'mouseover',
-  'mousemove',
-  'scroll',
-  'wheel',
-  'touchmove',
-])
-
 function isFirstInputCandidate(entry: Record<string, any>): boolean {
   if (typeof entry.duration !== 'number') return false
   if (typeof entry.interactionId === 'number' && entry.interactionId > 0) return false
-  if (entry.entryType === 'first-input') return true
-  return !NON_INTERACTION_EVENTS.has(eventName(entry.name).toLowerCase())
+  return entry.entryType === 'first-input'
 }
 
 export function inpSummary(entries: Array<Record<string, any>>): VitalSummary | null {
