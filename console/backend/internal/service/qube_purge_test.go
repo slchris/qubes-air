@@ -49,7 +49,7 @@ func setupPurgeService(t *testing.T, fake *orchestrator.FakeExecutor, dataKeys D
 	qubeRepo := repository.NewQubeRepository(db)
 	infraRepo := repository.NewQubeInfraRepository(db)
 
-	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	qubeSvc := NewQubeService(qubeRepo, zoneRepo, WithExecutor(fake), WithInfraStore(infraRepo), WithDataKeyStore(dataKeys))
 
 	return zoneSvc, qubeSvc, infraRepo, func() {
@@ -64,7 +64,7 @@ func suspendedQube(t *testing.T, zoneSvc ZoneService, qubeSvc QubeService, infra
 	t.Helper()
 	ctx := context.Background()
 
-	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Purge Zone", Type: models.ZoneTypeProxmox})
+	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Purge Zone", Type: models.ZoneTypeProxmox, Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint}})
 	require.NoError(t, err)
 	_, err = zoneSvc.Connect(ctx, zone.ID)
 	require.NoError(t, err)
@@ -103,7 +103,7 @@ func TestPurge_FromRunningIsRefused(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Z", Type: models.ZoneTypeProxmox})
+	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Z", Type: models.ZoneTypeProxmox, Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint}})
 	require.NoError(t, err)
 	_, err = zoneSvc.Connect(ctx, zone.ID)
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestPurge_DestroysDiskAndClearsProtection(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Z", Type: models.ZoneTypeProxmox})
+	zone, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Z", Type: models.ZoneTypeProxmox, Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint}})
 	require.NoError(t, err)
 	_, err = zoneSvc.Connect(ctx, zone.ID)
 	require.NoError(t, err)

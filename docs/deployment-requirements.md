@@ -29,6 +29,7 @@ console**：启动时取的 `flock(2)` 单实例锁若已被别的进程持有�
 | 12 | **备份/恢复按灾难恢复文档的判据执行** | 恢复判据是 `/health`；磁盘满、只读文件系统或库文件丢失必须让它变红，否则"恢复了"只是进程起来了 | 按[灾难恢复](disaster-recovery.md)跑一次恢复：`/health` 必须为 `healthy`，且要能真的提交一个 job。注意该探测的强度在 M1-14 落地后才成立（此前 `PingContext` 不碰库文件，磁盘满也报 healthy） |
 | 13 | **升级与回滚按固定顺序** | console 二进制、web 资源、agent deb 有兼容边界；数据库 schema 前向单向，回滚等于恢复备份 | 按[升级与回滚](upgrade-rollback.md)执行：§3 的顺序（先备份，再控制台，再 agent）与 §3.1 的核对，回滚按 §4 区分 schema 是否已升；该 runbook 还没有在真机上演练过（其 §6） |
 | 14 | **qube 网络的 DHCP 池不得与任何静态基础设施地址重叠；推荐用 zone 的 `vlan_tag` 隔离到专用 VLAN** | provider 只通过 DHCP 给新 compute 分配地址（静态 IP 池支持已移除）。池中包含已被占用的地址时，DHCP 会把它租给新 qube；console 到 agent 的连接被真正的占用者拒绝，guest 内 agent 却正常监听，表现为 provision/resume 在数分钟内随机失败或延迟 | 设置 zone 的 `vlan_tag`（1–4094；storage 与 compute 的 `net0` 都写 `tag=`），确认该 VLAN 有该网段的 DHCP 服务、bridge 与上游交换机放行 tag，且 console 能路由到该 VLAN 的网段；或者保留共享 LAN，但在 DHCP 服务器上排除全部静态段（K8s、Ceph、PVE 节点、网络设备），并用 `nmap --script broadcast-dhcp-discover` 确认 offer 落在静态段之外。2026-10-19 的实例：共享池覆盖了一个 K8s 基础设施集群（3 master + 5 worker）的地址段，测试 qube 多次拿到这些节点中 master/worker 的地址 |
+| 15 | **升级前填好 Proxmox endpoint 主机名单**（`orchestrator.proxmox_allowed_hosts` / `QUBES_AIR_PROXMOX_ALLOWED_HOSTS`） | 名单默认为空，拒绝所有 Proxmox endpoint；创建/更新 Zone 时要求 `https`、无用户名/query/fragment 且主机在名单中，读取凭据前还会再查一次，所以已有 Zone 也会失败关闭。私网 IP/网段必须显式列出，CIDR 只匹配直接写 IP 的 endpoint，主机名要逐个列出 | 启动日志查看列出"不在名单里的 Zone"的 WARNING（错误含配置项与需加入的主机）；填入名单后确认日志不再列出这些 Zone，并核对 `GET /api/v1/zones/:id/capacity` 能连到集群。升级顺序见[升级与回滚](upgrade-rollback.md) §3 |
 
 ## 2. 已知暴露面（登记在案，不隐藏）
 

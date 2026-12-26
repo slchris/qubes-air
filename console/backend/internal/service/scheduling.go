@@ -7,10 +7,12 @@ import (
 	"log"
 	"strings"
 
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/proxmoxnetwork"
 	"github.com/slchris/qubes-air/console/internal/repository"
 	"github.com/slchris/qubes-air/console/internal/scheduler"
+	"github.com/slchris/qubes-air/console/internal/zoneendpoint"
 )
 
 // SecretReader reads a decrypted secret from the credential store.
@@ -29,7 +31,10 @@ type SecretReader interface {
 // call, and never persisted back into the zone — ZoneConfig is returned by the
 // zones API in cleartext, so a secret placed there would be handed to every
 // caller that can list zones.
-func NewZoneCredentialResolver(zoneRepo repository.ZoneRepository, secrets SecretReader) scheduler.CredentialResolver {
+//
+// The endpoint is checked against allowed before the secret is read, so a row
+// written before the allowlist existed cannot exfiltrate its credential.
+func NewZoneCredentialResolver(zoneRepo repository.ZoneRepository, secrets SecretReader, allowed *hostallowlist.Allowlist) scheduler.CredentialResolver {
 	return func(ctx context.Context, zoneID string) (scheduler.Credentials, error) {
 		zone, err := zoneRepo.GetByID(ctx, zoneID)
 		if err != nil {
@@ -38,6 +43,9 @@ func NewZoneCredentialResolver(zoneRepo repository.ZoneRepository, secrets Secre
 		pc := zone.Config.Proxmox
 		if pc == nil {
 			return scheduler.Credentials{}, fmt.Errorf("zone %q has no proxmox config", zone.Name)
+		}
+		if err := zoneendpoint.Validate(zone.Config.Endpoint, allowed); err != nil {
+			return scheduler.Credentials{}, fmt.Errorf("zone %q: %w", zone.Name, err)
 		}
 		if pc.CredentialID == "" {
 			return scheduler.Credentials{}, fmt.Errorf(

@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/slchris/qubes-air/console/internal/database"
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/middleware"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/provider"
@@ -32,6 +33,15 @@ func proxmoxOnlyAdapters(t testing.TB) *provider.Registry {
 		return nil, errors.New("handler tests never build an adapter")
 	}))
 	return r
+}
+
+const testProxmoxEndpoint = "https://proxmox.local:8006"
+
+func testProxmoxAllowlist(t testing.TB) *hostallowlist.Allowlist {
+	t.Helper()
+	list, err := hostallowlist.New([]string{"proxmox.local"})
+	require.NoError(t, err)
+	return list
 }
 
 func setupTestRouter(t *testing.T) (*gin.Engine, service.ZoneService, func()) {
@@ -59,7 +69,7 @@ func setupZoneRouter(t *testing.T) (*gin.Engine, service.ZoneService, repository
 
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
-	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := service.NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), service.WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 
 	zoneHandler := NewZoneHandler(zoneSvc)
 
@@ -178,7 +188,7 @@ func TestZoneHandler_Update_CannotChangeType(t *testing.T) {
 	router, zoneSvc, cleanup := setupTestRouter(t)
 	defer cleanup()
 
-	created, err := zoneSvc.Create(context.Background(), &models.ZoneCreateRequest{Name: "pve", Type: models.ZoneTypeProxmox})
+	created, err := zoneSvc.Create(context.Background(), &models.ZoneCreateRequest{Name: "pve", Type: models.ZoneTypeProxmox, Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint}})
 	require.NoError(t, err)
 
 	w := serveJSON(t, router, http.MethodPut, "/api/v1/zones/"+created.ID,
@@ -221,8 +231,9 @@ func TestZoneHandler_GetByID(t *testing.T) {
 
 	ctx := context.Background()
 	created, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{
-		Name: "Get Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Get Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	})
 	require.NoError(t, err)
 
@@ -257,8 +268,9 @@ func TestZoneHandler_List(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		_, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{
-			Name: "Zone " + string(rune('A'+i)),
-			Type: models.ZoneTypeProxmox,
+			Name:   "Zone " + string(rune('A'+i)),
+			Type:   models.ZoneTypeProxmox,
+			Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 		})
 		require.NoError(t, err)
 	}
@@ -284,8 +296,9 @@ func TestZoneHandler_Delete(t *testing.T) {
 
 	ctx := context.Background()
 	created, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{
-		Name: "To Delete",
-		Type: models.ZoneTypeProxmox,
+		Name:   "To Delete",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	})
 	require.NoError(t, err)
 
@@ -308,8 +321,9 @@ func TestZoneHandler_Connect(t *testing.T) {
 
 	ctx := context.Background()
 	created, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{
-		Name: "Connect Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Connect Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	})
 	require.NoError(t, err)
 
@@ -332,9 +346,9 @@ func TestZoneHandler_ListFilteredByZoneScope(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	allowed, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Allowed", Type: models.ZoneTypeProxmox})
+	allowed, err := zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Allowed", Type: models.ZoneTypeProxmox, Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint}})
 	require.NoError(t, err)
-	_, err = zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Other", Type: models.ZoneTypeProxmox})
+	_, err = zoneSvc.Create(ctx, &models.ZoneCreateRequest{Name: "Other", Type: models.ZoneTypeProxmox, Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint}})
 	require.NoError(t, err)
 
 	gin.SetMode(gin.TestMode)

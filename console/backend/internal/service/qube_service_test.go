@@ -29,7 +29,7 @@ func setupQubeTestServices(t *testing.T) (ZoneService, QubeService, func()) {
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
 
-	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	qubeSvc := NewQubeService(qubeRepo, zoneRepo)
 
 	cleanup := func() {
@@ -45,8 +45,9 @@ func createConnectedZone(t *testing.T, zoneSvc ZoneService) *models.Zone {
 
 	ctx := context.Background()
 	req := &models.ZoneCreateRequest{
-		Name: "Test Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Test Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	}
 	zone, err := zoneSvc.Create(ctx, req)
 	require.NoError(t, err)
@@ -346,7 +347,7 @@ func TestCreateAppliesEncryptDataFleetDefault(t *testing.T) {
 
 			zoneRepo := repository.NewZoneRepository(db)
 			qubeRepo := repository.NewQubeRepository(db)
-			zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+			zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 			qubeSvc := NewQubeService(qubeRepo, zoneRepo, WithEncryptDataDefault(tc.fleet))
 
 			ctx := context.Background()
@@ -398,7 +399,7 @@ func TestQubeService_SuspendClearsStaleIP(t *testing.T) {
 
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
-	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t))
+	zoneSvc := NewZoneService(zoneRepo, qubeRepo, proxmoxOnlyAdapters(t), WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
 	qubeSvc := NewQubeService(qubeRepo, zoneRepo)
 
 	ctx := context.Background()

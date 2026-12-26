@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/slchris/qubes-air/console/internal/database"
+	"github.com/slchris/qubes-air/console/internal/hostallowlist"
 	"github.com/slchris/qubes-air/console/internal/models"
 	"github.com/slchris/qubes-air/console/internal/provider"
 	"github.com/slchris/qubes-air/console/internal/repository"
@@ -36,6 +37,20 @@ func adaptersFor(t testing.TB, types ...models.ZoneType) *provider.Registry {
 	return r
 }
 
+const testProxmoxEndpoint = "https://proxmox.local:8006"
+
+// testProxmoxAllowlist covers the endpoints the service tests use to create
+// zones; endpoint-specific allowlist tests build their own list.
+func testProxmoxAllowlist(t testing.TB) *hostallowlist.Allowlist {
+	t.Helper()
+	list, err := hostallowlist.New([]string{
+		"proxmox.local", "pve.example", "pve2.example", "pve-new.example",
+		"zone-a.example", "zone-b.example", "attacker.example", "c.example",
+	})
+	require.NoError(t, err)
+	return list
+}
+
 func setupTestServices(t *testing.T) (ZoneService, func()) {
 	t.Helper()
 	zoneSvc, _, cleanup := setupZoneService(t, proxmoxOnlyAdapters(t))
@@ -45,6 +60,11 @@ func setupTestServices(t *testing.T) (ZoneService, func()) {
 // setupZoneService also returns the repository, so a test can write a row the
 // service itself would refuse — a zone recorded before the create gate existed.
 func setupZoneService(t *testing.T, adapters ZoneTypeSupport) (ZoneService, repository.ZoneRepository, func()) {
+	t.Helper()
+	return setupZoneServiceWithOptions(t, adapters, WithProxmoxAllowedHosts(testProxmoxAllowlist(t)))
+}
+
+func setupZoneServiceWithOptions(t *testing.T, adapters ZoneTypeSupport, opts ...ZoneServiceOption) (ZoneService, repository.ZoneRepository, func()) {
 	t.Helper()
 
 	tmpFile, err := os.CreateTemp("", "service-test-*.db")
@@ -60,7 +80,7 @@ func setupZoneService(t *testing.T, adapters ZoneTypeSupport) (ZoneService, repo
 	zoneRepo := repository.NewZoneRepository(db)
 	qubeRepo := repository.NewQubeRepository(db)
 
-	zoneSvc := NewZoneService(zoneRepo, qubeRepo, adapters)
+	zoneSvc := NewZoneService(zoneRepo, qubeRepo, adapters, opts...)
 
 	cleanup := func() {
 		db.Close()
@@ -80,7 +100,7 @@ func TestZoneService_Create(t *testing.T) {
 		Name: "Test Zone",
 		Type: models.ZoneTypeProxmox,
 		Config: models.ZoneConfig{
-			Endpoint: "https://proxmox.local:8006",
+			Endpoint: testProxmoxEndpoint,
 			Username: "root@pam",
 		},
 	}
@@ -102,7 +122,8 @@ func TestZoneService_Create_ValidatesVLANTag(t *testing.T) {
 			Name: "vlan",
 			Type: models.ZoneTypeProxmox,
 			Config: models.ZoneConfig{
-				Proxmox: &models.ProxmoxZoneConfig{VLANTag: tag},
+				Endpoint: testProxmoxEndpoint,
+				Proxmox:  &models.ProxmoxZoneConfig{VLANTag: tag},
 			},
 		})
 		require.Error(t, err, "tag %d must be refused", tag)
@@ -113,7 +134,8 @@ func TestZoneService_Create_ValidatesVLANTag(t *testing.T) {
 		Name: "vlan-ok",
 		Type: models.ZoneTypeProxmox,
 		Config: models.ZoneConfig{
-			Proxmox: &models.ProxmoxZoneConfig{VLANTag: 42},
+			Endpoint: testProxmoxEndpoint,
+			Proxmox:  &models.ProxmoxZoneConfig{VLANTag: 42},
 		},
 	})
 	require.NoError(t, err)
@@ -130,14 +152,16 @@ func TestZoneService_Update_ValidatesVLANTag(t *testing.T) {
 		Name: "vlan-update",
 		Type: models.ZoneTypeProxmox,
 		Config: models.ZoneConfig{
-			Proxmox: &models.ProxmoxZoneConfig{VLANTag: 42},
+			Endpoint: testProxmoxEndpoint,
+			Proxmox:  &models.ProxmoxZoneConfig{VLANTag: 42},
 		},
 	})
 	require.NoError(t, err)
 
 	_, err = zoneSvc.Update(ctx, zone.ID, &models.ZoneUpdateRequest{
 		Config: &models.ZoneConfig{
-			Proxmox: &models.ProxmoxZoneConfig{VLANTag: 4095},
+			Endpoint: testProxmoxEndpoint,
+			Proxmox:  &models.ProxmoxZoneConfig{VLANTag: 4095},
 		},
 	})
 	require.Error(t, err)
@@ -288,8 +312,9 @@ func TestZoneService_GetByID(t *testing.T) {
 	ctx := context.Background()
 
 	req := &models.ZoneCreateRequest{
-		Name: "Get Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Get Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	}
 	created, err := zoneSvc.Create(ctx, req)
 	require.NoError(t, err)
@@ -318,8 +343,9 @@ func TestZoneService_List(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		req := &models.ZoneCreateRequest{
-			Name: "Zone " + string(rune('A'+i)),
-			Type: models.ZoneTypeProxmox,
+			Name:   "Zone " + string(rune('A'+i)),
+			Type:   models.ZoneTypeProxmox,
+			Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 		}
 		_, err := zoneSvc.Create(ctx, req)
 		require.NoError(t, err)
@@ -337,8 +363,9 @@ func TestZoneService_Update(t *testing.T) {
 	ctx := context.Background()
 
 	createReq := &models.ZoneCreateRequest{
-		Name: "Original",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Original",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	}
 	created, err := zoneSvc.Create(ctx, createReq)
 	require.NoError(t, err)
@@ -359,8 +386,9 @@ func TestZoneService_Delete(t *testing.T) {
 	ctx := context.Background()
 
 	req := &models.ZoneCreateRequest{
-		Name: "To Delete",
-		Type: models.ZoneTypeProxmox,
+		Name:   "To Delete",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	}
 	created, err := zoneSvc.Create(ctx, req)
 	require.NoError(t, err)
@@ -379,8 +407,9 @@ func TestZoneService_Connect(t *testing.T) {
 	ctx := context.Background()
 
 	req := &models.ZoneCreateRequest{
-		Name: "Connect Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Connect Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	}
 	created, err := zoneSvc.Create(ctx, req)
 	require.NoError(t, err)
@@ -397,8 +426,9 @@ func TestZoneService_Disconnect(t *testing.T) {
 	ctx := context.Background()
 
 	req := &models.ZoneCreateRequest{
-		Name: "Disconnect Zone",
-		Type: models.ZoneTypeProxmox,
+		Name:   "Disconnect Zone",
+		Type:   models.ZoneTypeProxmox,
+		Config: models.ZoneConfig{Endpoint: testProxmoxEndpoint},
 	}
 	created, err := zoneSvc.Create(ctx, req)
 	require.NoError(t, err)

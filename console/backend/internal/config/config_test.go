@@ -996,3 +996,40 @@ func TestConfig_ValidatePprofBind(t *testing.T) {
 	cfg.Server.Pprof = PprofConfig{Host: "0.0.0.0", Port: 0}
 	require.NoError(t, cfg.Validate())
 }
+
+func TestConfigProxmoxAllowedHostsDefaultIsEmpty(t *testing.T) {
+	assert.Empty(t, DefaultConfig().Orchestrator.ProxmoxAllowedHosts,
+		"the default allowlist is empty and therefore denies every Proxmox endpoint")
+}
+
+func TestConfigLoadsProxmoxAllowedHostsFromEnv(t *testing.T) {
+	t.Setenv("QUBES_AIR_PROXMOX_ALLOWED_HOSTS", "pve.example.test, 192.168.1.10, 10.31.0.0/24")
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pve.example.test", "192.168.1.10", "10.31.0.0/24"},
+		cfg.Orchestrator.ProxmoxAllowedHosts)
+}
+
+func TestValidateAcceptsUnderscoreProxmoxAllowedHost(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Orchestrator.ProxmoxAllowedHosts = []string{"pve_1.lan"}
+	require.NoError(t, cfg.Validate())
+}
+
+func TestValidateRejectsInvalidProxmoxAllowedHosts(t *testing.T) {
+	for name, entries := range map[string][]string{
+		"wildcard":  {"*.example.test"},
+		"scheme":    {"https://pve.example.test"},
+		"port":      {"pve.example.test:8006"},
+		"bad CIDR":  {"192.168.1.0/99"},
+		"duplicate": {"pve.example.test", "PVE.EXAMPLE.TEST"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Orchestrator.ProxmoxAllowedHosts = entries
+			err := cfg.Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "orchestrator.proxmox_allowed_hosts")
+		})
+	}
+}

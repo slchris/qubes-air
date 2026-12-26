@@ -157,6 +157,12 @@ dom0 policy；版本不一致或会话未就绪时桌面流失败关闭，没有
 
 ## 3. 升级顺序
 
+升级控制台前必须先填好 Proxmox endpoint 名单（`orchestrator.proxmox_allowed_hosts`，或环境变量
+`QUBES_AIR_PROXMOX_ALLOWED_HOSTS`，逗号分隔）。名单默认为空，会拒绝所有 Proxmox endpoint；
+创建/更新 Zone 与读取凭据前都会校验，所以已有 Zone 也会失败关闭。私网 IP/网段必须显式列出，
+CIDR 只匹配直接写 IP 的 endpoint，主机名要逐个列出；启动日志会列出不在名单里的已有 Zone。
+做法见[安全控制](security-controls.md)“Proxmox 管理连接”。
+
 1. **先备份**（schema 升级前必做，不是可选项）：
    ```bash
    export QUBES_AIR_BACKUP_PASSPHRASE='...'
@@ -294,6 +300,7 @@ qubes-air-console version=unknown revision=unknown build_time=unknown tree=unkno
 | 升级后控制台起不来，报错含 `agent_allowed_services` / `agent_exec_allow` / `agent_filecopy_roots` 与 `is not a valid qrexec service name`、`is listed twice` 或 `contains a control character` | pillar 里的授权值过不了新的启动校验（§2.4） | 按报错修正对应 pillar 值后重新 `state.apply`；出厂默认值不会触发 |
 | 升级后浏览器很快要求重新输入 token | session 默认从 12 小时降为 30 分钟（§2.5） | 在设置页把 Session Timeout 调到需要的值（最多 1440 分钟） |
 | 启动日志有 `WARNING: settings: stored session timeout` | 旧版本存下的越界值；session 已回退 30 分钟 | 在设置页保存一个 5–1440 的值 |
+| 启动日志列出了不在名单里的 Zone，或 zone 容量/置备报 `proxmox endpoint host is not in the allowlist` | 未配置 `orchestrator.proxmox_allowed_hosts`，或该 Zone 的 endpoint 主机不在其中 | 把错误里点名的 host 加入 `orchestrator.proxmox_allowed_hosts` / `QUBES_AIR_PROXMOX_ALLOWED_HOSTS`（私网 IP/网段也需显式列出，CIDR 只匹配直接写 IP 的 endpoint），重新 `state.apply` |
 | provision、解锁、证书签发或续期失败，journal 里有 `SECURITY: pki: console credential is ambiguous` | `credentials` 表里有控制台没写过、却对得上它某个密钥名称的行（多出一行同名行、大小写或字符变体、类型不是 `pki`）。控制台从这一版起拒绝使用这类名称，而不是取最新的一行 | 错误里列出了涉及行的 ID。停止控制台，先备份，再按[安全控制](security-controls.md)“Console API 凭据”的核查步骤判断哪一行不是控制台写的，离线删除它。不要为了让服务跑起来而删掉真正的那一行：删 DEK 会让该盘不可恢复，删一半 CA 会让签发停止 |
 
 ## 6. 验收边界与剩余事项
