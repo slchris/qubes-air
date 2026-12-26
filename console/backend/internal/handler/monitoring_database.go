@@ -17,7 +17,8 @@ func (h *MonitoringHandler) WithQueryMetrics(metrics databaseQueryMetrics) *Moni
 	return h
 }
 
-// GetDatabaseMetrics returns the top SQLite statement shapes by cumulative time.
+// GetDatabaseMetrics returns the top SQLite statement shapes ranked by
+// cumulative time, mean time, and call count.
 func (h *MonitoringHandler) GetDatabaseMetrics(c *gin.Context) {
 	if h.queryMetrics == nil {
 		c.JSON(http.StatusNotImplemented, ErrorResponse{
