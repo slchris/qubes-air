@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,8 +34,10 @@ func TestValidateTarget(t *testing.T) {
 		confirm string
 		ok      bool
 	}{
-		{"loopback", "http://127.0.0.1:8098", "", true},
-		{"localhost", "https://localhost:9443", "", true},
+		{"loopback requires confirmation", "http://127.0.0.1:8098", "", false},
+		{"loopback with matching confirmation", "http://127.0.0.1:8098", "http://127.0.0.1:8098", true},
+		{"localhost requires confirmation", "https://localhost:9443", "", false},
+		{"localhost with matching confirmation", "https://localhost:9443", "https://localhost:9443", true},
 		{"remote requires confirmation", "https://staging.example.net", "", false},
 		{"remote with matching confirmation", "https://staging.example.net", "https://staging.example.net", true},
 		{"remote with wrong confirmation", "https://staging.example.net", "https://other.example.net", false},
@@ -63,7 +66,7 @@ func TestParseStagesAndConfigValidation(t *testing.T) {
 		}
 	}
 	valid := config{
-		baseURL: "http://127.0.0.1:8098", tokenFile: "token",
+		baseURL: "http://127.0.0.1:8098", confirmTarget: "http://127.0.0.1:8098", tokenFile: "token",
 		stages: []int{1}, stageDuration: time.Second, requestTimeout: time.Second,
 		maxP95: time.Second, maxErrorRate: 0.01,
 	}
@@ -79,6 +82,13 @@ func TestParseStagesAndConfigValidation(t *testing.T) {
 	badRate.maxErrorRate = 1.5
 	if err := badRate.validate(); err == nil {
 		t.Fatal("config with error rate > 1 accepted")
+	}
+	for _, rate := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		nanRate := valid
+		nanRate.maxErrorRate = rate
+		if err := nanRate.validate(); err == nil {
+			t.Fatalf("config with error rate %v accepted", rate)
+		}
 	}
 }
 
@@ -97,9 +107,122 @@ func TestDiscoverJobIDSkipsRunningJobs(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{Timeout: 2 * time.Second}
-	got := discoverJobID(context.Background(), client, srv.URL, "test-token")
-	if got != "job-done" {
-		t.Fatalf("discoverJobID = %q, want %q", got, "job-done")
+	got, err := discoverJobID(context.Background(), client, srv.URL, "test-token")
+	if err != nil || got != "job-done" {
+		t.Fatalf("discoverJobID = %q, %v, want %q", got, err, "job-done")
+	}
+}
+
+func TestDiscoverJobIDFailsOnLookupError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	if _, err := discoverJobID(context.Background(), client, srv.URL, "test-token"); err == nil {
+		t.Fatal("failed job lookup was reported as no finished job")
+	}
+}
+
+func TestRunFailsWhenJobLookupFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	cfg := config{
+		baseURL: srv.URL, confirmTarget: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		stageDuration: 100 * time.Millisecond, requestTimeout: 2 * time.Second,
+		maxP95: 5 * time.Second, maxErrorRate: 0,
+	}
+	var out bytes.Buffer
+	err := run(context.Background(), cfg, &out)
+	if err == nil {
+		t.Fatalf("run succeeded despite job lookup failure:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "no job found") {
+		t.Fatalf("failed job lookup was reported as no job found:\n%s", out.String())
+	}
+}
+
+func TestThroughputPlateauScalesWithConcurrency(t *testing.T) {
+	if throughputPlateau(
+		stageResult{concurrency: 50, rps: 680.1},
+		stageResult{concurrency: 51, rps: 710.2},
+	) {
+		t.Fatal("linear scaling from 50 to 51 was reported as a plateau")
+	}
+	if !throughputPlateau(
+		stageResult{concurrency: 8, rps: 100},
+		stageResult{concurrency: 16, rps: 105},
+	) {
+		t.Fatal("unchanged throughput at double concurrency was not reported as a plateau")
+	}
+	if throughputPlateau(
+		stageResult{concurrency: 8, rps: 100},
+		stageResult{concurrency: 16, rps: 190},
+	) {
+		t.Fatal("near-linear scaling was reported as a plateau")
+	}
+}
+
+func TestRunStopsEarlyWhenThresholdBreached(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/api/v1/jobs" && r.URL.Query().Get("limit") == "100" {
+			_, _ = io.WriteString(w, `{"jobs":[]}`)
+			return
+		}
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	cfg := config{
+		baseURL: srv.URL, confirmTarget: srv.URL, tokenFile: writeTokenFile(t), stages: []int{16},
+		stageDuration: 5 * time.Second, requestTimeout: 2 * time.Second,
+		maxP95: 5 * time.Second, maxErrorRate: 0.01,
+	}
+	var out bytes.Buffer
+	start := time.Now()
+	err := run(context.Background(), cfg, &out)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "threshold failed") {
+		t.Fatalf("expected threshold failure, got %v\n%s", err, out.String())
+	}
+	if elapsed > 2*time.Second || hits.Load() > 200 {
+		t.Fatalf("run kept load going after threshold breach: %d requests in %s", hits.Load(), elapsed)
+	}
+}
+
+func TestRunStopsEarlyWhenP95ThresholdBreached(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/api/v1/jobs" && r.URL.Query().Get("limit") == "100" {
+			_, _ = io.WriteString(w, `{"jobs":[]}`)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+
+	cfg := config{
+		baseURL: srv.URL, confirmTarget: srv.URL, tokenFile: writeTokenFile(t), stages: []int{4},
+		stageDuration: 5 * time.Second, requestTimeout: 2 * time.Second,
+		maxP95: 5 * time.Millisecond, maxErrorRate: 1,
+	}
+	var out bytes.Buffer
+	start := time.Now()
+	err := run(context.Background(), cfg, &out)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "threshold failed") {
+		t.Fatalf("expected threshold failure, got %v\n%s", err, out.String())
+	}
+	if elapsed > 2*time.Second || hits.Load() > 100 {
+		t.Fatalf("run kept load going after p95 breach: %d requests in %s", hits.Load(), elapsed)
 	}
 }
 
@@ -124,7 +247,7 @@ func TestRunScenarioDiscoversJobAndPassesThresholds(t *testing.T) {
 	defer srv.Close()
 
 	cfg := config{
-		baseURL: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		baseURL: srv.URL, confirmTarget: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
 		stageDuration: 150 * time.Millisecond, requestTimeout: 2 * time.Second,
 		maxP95: 5 * time.Second, maxErrorRate: 0,
 	}
@@ -161,7 +284,7 @@ func TestRunFailsWhenErrorRateExceedsThreshold(t *testing.T) {
 	defer srv.Close()
 
 	cfg := config{
-		baseURL: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		baseURL: srv.URL, confirmTarget: srv.URL, tokenFile: writeTokenFile(t), stages: []int{1},
 		stageDuration: 100 * time.Millisecond, requestTimeout: 2 * time.Second,
 		maxP95: 5 * time.Second, maxErrorRate: 0,
 	}
@@ -204,7 +327,7 @@ func TestParseStagesRejectsNonIncreasingOrder(t *testing.T) {
 		t.Fatalf("parseStages ascending = %v, %v", got, err)
 	}
 	cfg := config{
-		baseURL: "http://127.0.0.1:8098", tokenFile: "token",
+		baseURL: "http://127.0.0.1:8098", confirmTarget: "http://127.0.0.1:8098", tokenFile: "token",
 		stages: []int{8, 4}, stageDuration: time.Second, requestTimeout: time.Second,
 		maxP95: time.Second, maxErrorRate: 0.01,
 	}
@@ -311,12 +434,16 @@ func TestRunDoesNotFollowRedirects(t *testing.T) {
 	defer target.Close()
 
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/jobs" && r.URL.Query().Get("limit") == "100" {
+			_, _ = io.WriteString(w, `{"jobs":[]}`)
+			return
+		}
 		http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
 	}))
 	defer redirector.Close()
 
 	cfg := config{
-		baseURL: redirector.URL, tokenFile: writeTokenFile(t), stages: []int{1},
+		baseURL: redirector.URL, confirmTarget: redirector.URL, tokenFile: writeTokenFile(t), stages: []int{1},
 		stageDuration: 100 * time.Millisecond, requestTimeout: 2 * time.Second,
 		maxP95: 5 * time.Second, maxErrorRate: 0,
 	}
