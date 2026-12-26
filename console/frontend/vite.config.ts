@@ -1,7 +1,9 @@
 import { defineConfig, loadEnv } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
+import { fileURLToPath } from 'node:url'
 import fs from 'fs'
 import path from 'path'
+import { createBundleBudgetPlugin } from './scripts/bundle-budget-plugin.ts'
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -35,7 +37,12 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [svelte()],
+    plugins: [
+      svelte(),
+      createBundleBudgetPlugin({
+        scriptPath: fileURLToPath(new URL('./scripts/check-bundle-budget.mjs', import.meta.url)),
+      }),
+    ],
     
     // 针对 Qubes OS 轻量化优化
     build: {
