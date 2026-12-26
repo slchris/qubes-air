@@ -97,6 +97,11 @@ rename；成功响应包含字节数和 SHA256。错误写入 stderr 并返回�
 它只适合配置和脚本，不替代大文件同步工具。输出上限（16 MiB）由 agent 的 `capWriter` 在写入
 过程中强制执行，达到上限即中止，不会先整体读入内存再判断。
 
+隧道对每个对端独立限流：最多 64 个未收完的请求、16 个同时执行调用、32 条流，单请求体
+16 MiB + 64 KiB，未处理请求体合计 64 MiB，单次调用最长 180 秒；超限仅该请求收到
+`CallError`（`RESOURCE_EXHAUSTED`），隧道保持可用。Console 侧反向调用缓冲同样受限，
+断线后清零。详见[安全控制](security-controls.md)。
+
 ### ConnectTCP
 
 建立原始双向 byte stream，供 Xpra/VNC/RDP 等协议使用。端口不直接暴露给 LAN，数据仍经过

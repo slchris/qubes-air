@@ -74,6 +74,7 @@ func (cfg ClientConfig) withDefaults() ClientConfig {
 type Client struct {
 	cfg     ClientConfig
 	reverse transport.ReverseHandler // handles REMOTE_TO_LOCAL frames → local dom0 (policy C: ask)
+	limits  tunnelLimits
 
 	mu       sync.Mutex
 	inflight map[string]*pendingCall        // request_id → waiter (forward calls we originated)
@@ -125,9 +126,14 @@ func NewClient(cfg ClientConfig, reverse transport.ReverseHandler) *Client {
 	return &Client{
 		cfg:      cfg.withDefaults(),
 		reverse:  reverse,
+		limits:   defaultTunnelLimits(),
 		inflight: make(map[string]*pendingCall),
 		streams:  make(map[string]*pendingStream),
 	}
+}
+
+func (c *Client) effectiveLimits() tunnelLimits {
+	return c.limits.withDefaults()
 }
 
 // Start dials outbound and keeps the Tunnel alive (reconnect + keepalive) until
@@ -190,7 +196,10 @@ func (c *Client) runOnce(ctx context.Context) (runErr error) {
 		return fmt.Errorf("resolve mTLS: %w", err)
 	}
 	creds := credentials.NewTLS(tlsCfg)
-	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(tunnelMaxMessageBytes)),
+	}
 	if c.cfg.Dialer != nil {
 		opts = append(opts, grpc.WithContextDialer(c.cfg.Dialer))
 	}
@@ -404,7 +413,7 @@ func (c *Client) sendStreamInput(ctx context.Context, stream pb.RelayTransport_T
 //nolint:gocyclo // frame-type dispatch; remove when each frame type goes to a named handler or gocyclo <= 15
 func (c *Client) recvLoop(ctx context.Context, stream pb.RelayTransport_TunnelClient) error {
 	// reverse accumulates inbound reverse-request bodies by request_id.
-	reverseBuf := make(map[string]*reverseCall)
+	reverse := newReverseCallBuffer(c.effectiveLimits())
 
 	for {
 		frame, err := stream.Recv()
@@ -424,7 +433,7 @@ func (c *Client) recvLoop(ctx context.Context, stream pb.RelayTransport_TunnelCl
 			hdr := frame.GetRequestHeader()
 			if hdr.GetDirection() == pb.Direction_REMOTE_TO_LOCAL {
 				// A reverse call originated remotely: start accumulating its body.
-				reverseBuf[reqID] = &reverseCall{service: hdr.GetQrexecService()}
+				c.handleReverseHeader(reverse, reqID, hdr)
 			}
 			// LOCAL_TO_REMOTE headers echoed back are unexpected on the client; ignore.
 
@@ -439,8 +448,8 @@ func (c *Client) recvLoop(ctx context.Context, stream pb.RelayTransport_TunnelCl
 				c.appendForwardStderr(reqID, d.GetPayload())
 			case streamRequest:
 				// Body of an inbound reverse request.
-				if rc, ok := reverseBuf[reqID]; ok {
-					rc.buf = append(rc.buf, d.GetPayload()...)
+				if err := reverse.append(reqID, d.GetPayload()); err != nil {
+					_ = c.send(errorFrame(reqID, reverseErrorCode(err), err.Error()))
 				}
 			}
 
@@ -452,25 +461,157 @@ func (c *Client) recvLoop(ctx context.Context, stream pb.RelayTransport_TunnelCl
 				c.completeForward(reqID, nil, int(eos.GetExitCode()))
 			case streamRequest:
 				// Inbound reverse request fully received → route to local dom0.
-				if rc, ok := reverseBuf[reqID]; ok {
-					delete(reverseBuf, reqID)
-					go c.handleReverse(ctx, reqID, rc)
-				}
+				c.startReverse(ctx, reverse, reqID)
 			}
 
 		case frame.GetError() != nil:
 			ce := frame.GetError()
 			// Error can terminate either a forward call or an in-progress reverse.
-			delete(reverseBuf, reqID)
+			reverse.drop(reqID)
 			c.completeForward(reqID, fmt.Errorf("remote: %s: %s", ce.GetCode(), ce.GetMessage()), 0)
 		}
 	}
+}
+
+func (c *Client) handleReverseHeader(reverse *reverseCallBuffer, reqID string, hdr *pb.RequestHeader) {
+	if c.hasActiveForward(reqID) {
+		_ = c.send(errorFrame(reqID, codeInvalid, errDuplicateRequestID.Error()))
+		return
+	}
+	if err := reverse.open(reqID, hdr.GetQrexecService()); err != nil {
+		_ = c.send(errorFrame(reqID, reverseErrorCode(err), err.Error()))
+	}
+}
+
+func (c *Client) startReverse(ctx context.Context, reverse *reverseCallBuffer, reqID string) {
+	rc, ok := reverse.take(reqID)
+	if !ok {
+		return
+	}
+	if err := reverse.begin(reqID); err != nil {
+		_ = c.send(errorFrame(reqID, codeResourceExhausted, err.Error()))
+		return
+	}
+	go func(reqID string, rc *reverseCall) {
+		defer reverse.finish(reqID)
+		c.handleReverse(ctx, reqID, rc)
+	}(reqID, rc)
+}
+
+func (c *Client) hasActiveForward(reqID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.inflight[reqID]; ok {
+		return true
+	}
+	_, ok := c.streams[reqID]
+	return ok
+}
+
+func reverseErrorCode(err error) string {
+	if errors.Is(err, errDuplicateRequestID) {
+		return codeInvalid
+	}
+	return codeResourceExhausted
 }
 
 // reverseCall accumulates an inbound reverse (remote → local) request.
 type reverseCall struct {
 	service string
 	buf     []byte
+}
+
+// reverseCallBuffer bounds the reverse requests one tunnel may accumulate and
+// execute at once, mirroring the server's forward-call limits.
+type reverseCallBuffer struct {
+	mu     sync.Mutex
+	limits tunnelLimits
+	calls  map[string]*reverseCall
+	active map[string]struct{}
+	bytes  int64
+}
+
+func newReverseCallBuffer(limits tunnelLimits) *reverseCallBuffer {
+	return &reverseCallBuffer{
+		limits: limits.withDefaults(),
+		calls:  make(map[string]*reverseCall),
+		active: make(map[string]struct{}),
+	}
+}
+
+func (b *reverseCallBuffer) open(reqID, service string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, exists := b.calls[reqID]; exists {
+		return errDuplicateRequestID
+	}
+	if _, exists := b.active[reqID]; exists {
+		return errDuplicateRequestID
+	}
+	if len(b.calls) >= b.limits.maxPendingRequests {
+		return errTooManyPendingRequests
+	}
+	b.calls[reqID] = &reverseCall{service: service}
+	return nil
+}
+
+func (b *reverseCallBuffer) append(reqID string, payload []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rc, ok := b.calls[reqID]
+	if !ok {
+		return nil
+	}
+	if int64(len(rc.buf))+int64(len(payload)) > b.limits.maxRequestBodyBytes {
+		b.bytes -= int64(len(rc.buf))
+		delete(b.calls, reqID)
+		return errRequestBodyTooLarge
+	}
+	if b.bytes+int64(len(payload)) > b.limits.maxPendingBytes {
+		b.bytes -= int64(len(rc.buf))
+		delete(b.calls, reqID)
+		return errPendingBytesExceeded
+	}
+	rc.buf = append(rc.buf, payload...)
+	b.bytes += int64(len(payload))
+	return nil
+}
+
+func (b *reverseCallBuffer) take(reqID string) (*reverseCall, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rc, ok := b.calls[reqID]
+	if !ok {
+		return nil, false
+	}
+	b.bytes -= int64(len(rc.buf))
+	delete(b.calls, reqID)
+	return rc, true
+}
+
+func (b *reverseCallBuffer) begin(reqID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.active) >= b.limits.maxConcurrentCalls {
+		return errTooManyConcurrentCalls
+	}
+	b.active[reqID] = struct{}{}
+	return nil
+}
+
+func (b *reverseCallBuffer) finish(reqID string) {
+	b.mu.Lock()
+	delete(b.active, reqID)
+	b.mu.Unlock()
+}
+
+func (b *reverseCallBuffer) drop(reqID string) {
+	b.mu.Lock()
+	if rc, ok := b.calls[reqID]; ok {
+		b.bytes -= int64(len(rc.buf))
+		delete(b.calls, reqID)
+	}
+	b.mu.Unlock()
 }
 
 // handleReverse routes a completed inbound reverse request to the local dom0 via

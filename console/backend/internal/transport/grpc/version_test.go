@@ -64,18 +64,20 @@ func TestProtocolMismatchMessageIsActionable(t *testing.T) {
 // it — this test makes that a deliberate act.
 func TestErrorCodesAreStable(t *testing.T) {
 	want := map[string]string{
-		"protocol mismatch": CodeProtocolMismatch,
-		"denied":            CodeDenied,
-		"timeout":           CodeTimeout,
-		"unavailable":       CodeUnavailable,
-		"internal":          CodeInternal,
+		"protocol mismatch":  CodeProtocolMismatch,
+		"denied":             CodeDenied,
+		"timeout":            CodeTimeout,
+		"unavailable":        CodeUnavailable,
+		"internal":           CodeInternal,
+		"resource exhausted": CodeResourceExhausted,
 	}
 	expect := map[string]string{
-		"protocol mismatch": "PROTOCOL_MISMATCH",
-		"denied":            "DENIED",
-		"timeout":           "TIMEOUT",
-		"unavailable":       "UNAVAILABLE",
-		"internal":          "INTERNAL",
+		"protocol mismatch":  "PROTOCOL_MISMATCH",
+		"denied":             "DENIED",
+		"timeout":            "TIMEOUT",
+		"unavailable":        "UNAVAILABLE",
+		"internal":           "INTERNAL",
+		"resource exhausted": "RESOURCE_EXHAUSTED",
 	}
 	for k, got := range want {
 		if got != expect[k] {
