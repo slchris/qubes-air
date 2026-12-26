@@ -25,11 +25,3 @@ func classifySQLiteError(err error) (busy, lockWait bool) {
 		return false, false
 	}
 }
-
-func isRetryableLockError(err error) bool {
-	var se sqlite3.Error
-	if !errors.As(err, &se) {
-		return false
-	}
-	return se.Code == sqlite3.ErrBusy && se.ExtendedCode != sqlite3.ErrBusySnapshot
-}

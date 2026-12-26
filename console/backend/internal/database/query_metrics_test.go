@@ -235,14 +235,16 @@ func TestQueryMetricsTransactionsCommitAndRollback(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
-func TestStripBusyTimeout(t *testing.T) {
-	dsn, timeout := stripBusyTimeout("file:/tmp/x.db?_foreign_keys=on&_busy_timeout=250")
-	assert.Equal(t, "file:/tmp/x.db?_foreign_keys=on&_busy_timeout=0", dsn)
-	assert.Equal(t, 250*time.Millisecond, timeout)
-
-	dsn, timeout = stripBusyTimeout("/tmp/x.db")
-	assert.Equal(t, "/tmp/x.db?_busy_timeout=0", dsn)
-	assert.Equal(t, defaultBusyTimeout, timeout)
+func TestQueryMetricsKeepsConfiguredBusyTimeout(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "timeout.db")
+	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=250"
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, m)
+	defer db.Close()
+	var timeout int
+	require.NoError(t, db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&timeout))
+	assert.Equal(t, 250, timeout, "the wrapper must leave SQLite's own busy timeout in place")
 }
 
 func TestQueryMetricsRecordsBusyAndLockWait(t *testing.T) {
@@ -431,4 +433,154 @@ func TestQueryMetricsRepresentativeDatasetAndPlans(t *testing.T) {
 		t.Logf("EXPLAIN QUERY PLAN %s => %s", stat.Statement, strings.Join(plan, "; "))
 	}
 	require.Greater(t, explained, 0, "top SQLite statements must include an explainable SELECT")
+}
+
+func TestNormalizeSQLDoesNotLeakCommentAndExponentLiterals(t *testing.T) {
+	got := normalizeSQL("SELECT /* it's private */ * FROM t WHERE x = 'hunter2'")
+	assert.Equal(t, "SELECT * FROM t WHERE x = ?", got)
+	assert.NotContains(t, got, "hunter2")
+
+	got = normalizeSQL("SELECT 1 -- don't leak\nFROM t WHERE x = 'secret'")
+	assert.Equal(t, "SELECT ? FROM t WHERE x = ?", got)
+	assert.NotContains(t, got, "secret")
+
+	assert.Equal(t, "SELECT ?, ?", normalizeSQL("SELECT 98765.4321e2, 1.5E-3"))
+	assert.Equal(t, "SELECT ? FROM t", normalizeSQL("SELECT '/* not a comment */' FROM t"))
+}
+
+func TestQueryMetricsDoesNotReplayStatementOnLockWait(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "replay.db")
+	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=5000"
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, m)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err := db.ExecContext(ctx, `CREATE TABLE main_rows (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE TEMP TABLE temp_rows (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+
+	other, err := sql.Open("sqlite3", dsn)
+	require.NoError(t, err)
+	defer other.Close()
+	tx, err := other.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO main_rows (value) VALUES ('held')`)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.ExecContext(ctx,
+			`INSERT INTO temp_rows (value) VALUES ('once'); INSERT INTO main_rows (value) VALUES ('after wait')`)
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, <-done)
+
+	var tempCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM temp_rows`).Scan(&tempCount))
+	assert.Equal(t, 1, tempCount, "the first statement must not be replayed while waiting for a lock")
+	var mainCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM main_rows`).Scan(&mainCount))
+	assert.Equal(t, 1, mainCount)
+}
+
+func TestQueryMetricsPreparedWriteWaitsForLock(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "prepared.db")
+	dsn := "file:" + path + "?_foreign_keys=on&_busy_timeout=5000"
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(dsn, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE waits (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+
+	other, err := sql.Open("sqlite3", dsn)
+	require.NoError(t, err)
+	defer other.Close()
+	tx, err := other.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO waits (value) VALUES ('held')`)
+	require.NoError(t, err)
+
+	stmt, err := db.PrepareContext(ctx, `INSERT INTO waits (value) VALUES (?)`)
+	require.NoError(t, err)
+	defer stmt.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := stmt.ExecContext(ctx, "prepared")
+		done <- err
+	}()
+	time.Sleep(150 * time.Millisecond)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, <-done)
+
+	snap := m.snapshot()
+	assert.Zero(t, snap.BusyErrors)
+	assert.GreaterOrEqual(t, snap.LockWaitEvents, int64(1))
+	var inserted *QueryStat
+	for i := range snap.Top {
+		if strings.HasPrefix(snap.Top[i].Statement, "INSERT INTO waits") {
+			inserted = &snap.Top[i]
+		}
+	}
+	require.NotNil(t, inserted, "prepared statements must be recorded")
+	assert.Equal(t, 1, inserted.Calls)
+	assert.Equal(t, int64(1), inserted.Rows)
+}
+
+func TestQueryMetricsDDLRecordsZeroRows(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "ddl.db")
+	m := newQueryMetrics()
+	db := newQueryMetricsDB(path, m)
+	defer db.Close()
+	_, err := db.ExecContext(ctx, `CREATE TABLE first (id INTEGER PRIMARY KEY, value TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO first (value) VALUES ('x')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE TABLE second (id INTEGER PRIMARY KEY)`)
+	require.NoError(t, err)
+
+	snap := m.snapshot()
+	var createStat *QueryStat
+	for i := range snap.Top {
+		if strings.HasPrefix(snap.Top[i].Statement, "CREATE TABLE second") {
+			createStat = &snap.Top[i]
+		}
+	}
+	require.NotNil(t, createStat)
+	assert.Zero(t, createStat.Rows, "DDL does not report rows changed by an earlier write")
+}
+
+func TestQueryMetricsRanksByTotalMeanAndCalls(t *testing.T) {
+	m := newQueryMetrics()
+	const (
+		stmtA = "SELECT * FROM alpha WHERE id = ?"
+		stmtB = "SELECT * FROM beta WHERE id = ?"
+		stmtC = "SELECT * FROM gamma WHERE id = ?"
+	)
+	for i := 0; i < 10; i++ {
+		m.observe(stmtA, 10*time.Millisecond, 0, nil)
+	}
+	for i := 0; i < 100; i++ {
+		m.observe(stmtB, 2*time.Millisecond, 0, nil)
+	}
+	m.observe(stmtC, 150*time.Millisecond, 0, nil)
+
+	snap := m.snapshot()
+	assert.Equal(t, []string{stmtB, stmtC, stmtA}, statementsOf(snap.TopByTotalMS))
+	assert.Equal(t, []string{stmtC, stmtA, stmtB}, statementsOf(snap.TopByMeanMS))
+	assert.Equal(t, []string{stmtB, stmtA, stmtC}, statementsOf(snap.TopByCalls))
+	assert.Equal(t, statementsOf(snap.TopByTotalMS), statementsOf(snap.Top))
+}
+
+func statementsOf(stats []QueryStat) []string {
+	out := make([]string, len(stats))
+	for i := range stats {
+		out[i] = stats[i].Statement
+	}
+	return out
 }

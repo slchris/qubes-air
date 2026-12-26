@@ -9,7 +9,3 @@ package database
 func classifySQLiteError(error) (busy, lockWait bool) {
 	return false, false
 }
-
-func isRetryableLockError(error) bool {
-	return false
-}

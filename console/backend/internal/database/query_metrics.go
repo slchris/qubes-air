@@ -7,9 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,17 +20,7 @@ const (
 	queryMetricsPerStatement = 1024
 	queryMetricsMaxShapes    = 512
 	maxNormalizedSQL         = 1024
-	defaultBusyTimeout       = 5 * time.Second
-	busyRetryInitialDelay    = time.Millisecond
-	busyRetryMaxDelay        = 25 * time.Millisecond
-)
-
-var (
-	sqlStringLiteral = regexp.MustCompile(`'(?:''|[^'])*'`)
-	sqlBlockComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	sqlLineComment   = regexp.MustCompile(`--[^\n]*`)
-	sqlNumberLiteral = regexp.MustCompile(`\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b`)
-	sqlWhitespace    = regexp.MustCompile(`\s+`)
+	lockWaitObservation      = 10 * time.Millisecond
 )
 
 // QueryStat summarizes one normalized SQLite statement shape.
@@ -54,6 +42,9 @@ type QueryMetricsSnapshot struct {
 	BusyErrors         int64       `json:"busy_errors"`
 	LockWaitEvents     int64       `json:"lock_wait_events"`
 	Top                []QueryStat `json:"top"`
+	TopByTotalMS       []QueryStat `json:"top_by_total_ms"`
+	TopByMeanMS        []QueryStat `json:"top_by_mean_ms"`
+	TopByCalls         []QueryStat `json:"top_by_calls"`
 }
 
 type queryMetrics struct {
@@ -79,15 +70,146 @@ func newQueryMetrics() *queryMetrics {
 // normalizeSQL replaces literals and comments so only the statement shape is
 // kept; parameter values and personal data never enter the metrics.
 func normalizeSQL(query string) string {
-	q := sqlStringLiteral.ReplaceAllString(query, "?")
-	q = sqlBlockComment.ReplaceAllString(q, " ")
-	q = sqlLineComment.ReplaceAllString(q, " ")
-	q = sqlNumberLiteral.ReplaceAllString(q, "?")
-	q = strings.TrimSpace(sqlWhitespace.ReplaceAllString(q, " "))
+	var b strings.Builder
+	b.Grow(len(query))
+	lastSpace := true
+	for i := 0; i < len(query); {
+		var end int
+		var replacement byte
+		switch {
+		case query[i] == '\'':
+			end, replacement = skipQuoted(query, i, '\''), '?'
+		case hasSQLPrefix(query, i, "--"):
+			end, replacement = skipLineComment(query, i), ' '
+		case hasSQLPrefix(query, i, "/*"):
+			end, replacement = skipBlockComment(query, i), ' '
+		case isNumberStart(query, i):
+			end, replacement = skipNumber(query, i), '?'
+		case query[i] <= ' ':
+			end, replacement = i+1, ' '
+		default:
+			b.WriteByte(query[i])
+			lastSpace = false
+			i++
+			continue
+		}
+		i = end
+		if replacement == '?' {
+			b.WriteByte(replacement)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	q := strings.TrimSpace(b.String())
 	if len(q) > maxNormalizedSQL {
 		q = q[:maxNormalizedSQL] + "…"
 	}
 	return q
+}
+
+func hasSQLPrefix(query string, i int, prefix string) bool {
+	return i+len(prefix) <= len(query) && query[i:i+len(prefix)] == prefix
+}
+
+func skipLineComment(query string, i int) int {
+	i += 2
+	for i < len(query) && query[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func skipBlockComment(query string, i int) int {
+	i += 2
+	for i+1 < len(query) && (query[i] != '*' || query[i+1] != '/') {
+		i++
+	}
+	if i+1 < len(query) {
+		return i + 2
+	}
+	return len(query)
+}
+
+func isNumberStart(query string, i int) bool {
+	c := query[i]
+	prevIdent := i > 0 && isIdentifierByte(query[i-1])
+	if prevIdent {
+		return false
+	}
+	if isDigit(c) {
+		return true
+	}
+	return c == '.' && i+1 < len(query) && isDigit(query[i+1])
+}
+
+func isDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func isHexDigit(c byte) bool {
+	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isIdentifierByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' ||
+		c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func skipQuoted(s string, i int, quote byte) int {
+	i++
+	for i < len(s) {
+		if s[i] == quote {
+			if i+1 < len(s) && s[i+1] == quote {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return i
+}
+
+func skipNumber(s string, i int) int {
+	if hasSQLPrefix(s, i, "0x") || hasSQLPrefix(s, i, "0X") {
+		return skipHexDigits(s, i+2)
+	}
+	i = skipDigits(s, i)
+	if i < len(s) && s[i] == '.' {
+		i = skipDigits(s, i+1)
+	}
+	return skipExponent(s, i)
+}
+
+func skipHexDigits(s string, i int) int {
+	for i < len(s) && isHexDigit(s[i]) {
+		i++
+	}
+	return i
+}
+
+func skipDigits(s string, i int) int {
+	for i < len(s) && isDigit(s[i]) {
+		i++
+	}
+	return i
+}
+
+func skipExponent(s string, i int) int {
+	if i >= len(s) || (s[i] != 'e' && s[i] != 'E') {
+		return i
+	}
+	j := i + 1
+	if j < len(s) && (s[j] == '+' || s[j] == '-') {
+		j++
+	}
+	end := skipDigits(s, j)
+	if end == j {
+		return i
+	}
+	return end
 }
 
 func (m *queryMetrics) observe(query string, duration time.Duration, rows int64, err error) {
@@ -149,19 +271,31 @@ func (m *queryMetrics) snapshot() QueryMetricsSnapshot {
 	}
 	busy, lockWait := m.busyErrors, m.lockWaitEvents
 	m.mu.Unlock()
-	sort.Slice(stats, func(i, j int) bool {
-		if stats[i].TotalMS != stats[j].TotalMS {
-			return stats[i].TotalMS > stats[j].TotalMS
-		}
-		return stats[i].Statement < stats[j].Statement
-	})
-	if len(stats) > queryMetricsTop {
-		stats = stats[:queryMetricsTop]
-	}
+	byTotal := rankedTop(stats, func(a, b QueryStat) bool { return a.TotalMS > b.TotalMS })
+	byMean := rankedTop(stats, func(a, b QueryStat) bool { return a.MeanMS > b.MeanMS })
+	byCalls := rankedTop(stats, func(a, b QueryStat) bool { return a.Calls > b.Calls })
 	return QueryMetricsSnapshot{
 		SampleLimit: queryMetricsPerStatement, MaxStatementShapes: queryMetricsMaxShapes,
-		BusyErrors: busy, LockWaitEvents: lockWait, Top: stats,
+		BusyErrors: busy, LockWaitEvents: lockWait,
+		Top: byTotal, TopByTotalMS: byTotal, TopByMeanMS: byMean, TopByCalls: byCalls,
 	}
+}
+
+func rankedTop(stats []QueryStat, less func(a, b QueryStat) bool) []QueryStat {
+	ranked := append([]QueryStat(nil), stats...)
+	sort.Slice(ranked, func(i, j int) bool {
+		if less(ranked[i], ranked[j]) {
+			return true
+		}
+		if less(ranked[j], ranked[i]) {
+			return false
+		}
+		return ranked[i].Statement < ranked[j].Statement
+	})
+	if len(ranked) > queryMetricsTop {
+		ranked = ranked[:queryMetricsTop]
+	}
+	return ranked
 }
 
 func (a *queryStatAccum) stat(shape string) QueryStat {
@@ -206,41 +340,12 @@ func (d *DB) QueryMetrics() QueryMetricsSnapshot {
 }
 
 type metricConnector struct {
-	dsn         string
-	m           *queryMetrics
-	busyTimeout time.Duration
-}
-
-// stripBusyTimeout removes the driver's internal busy timeout so lock waits
-// happen in the wrapper and can be counted even when the retried statement
-// eventually succeeds. The configured timeout is preserved.
-func stripBusyTimeout(dsn string) (string, time.Duration) {
-	timeout := defaultBusyTimeout
-	base, query, hasQuery := strings.Cut(dsn, "?")
-	if !hasQuery {
-		return dsn + "?_busy_timeout=0", timeout
-	}
-	parts := make([]string, 0, strings.Count(query, "&")+2)
-	for _, part := range strings.Split(query, "&") {
-		if part == "" {
-			continue
-		}
-		key, value, _ := strings.Cut(part, "=")
-		if key == "_busy_timeout" || key == "_timeout" {
-			if ms, err := strconv.Atoi(value); err == nil && ms >= 0 {
-				timeout = time.Duration(ms) * time.Millisecond
-			}
-			continue
-		}
-		parts = append(parts, part)
-	}
-	parts = append(parts, "_busy_timeout=0")
-	return base + "?" + strings.Join(parts, "&"), timeout
+	dsn string
+	m   *queryMetrics
 }
 
 func newQueryMetricsDB(dsn string, m *queryMetrics) *sql.DB {
-	dsn, timeout := stripBusyTimeout(dsn)
-	return sql.OpenDB(&metricConnector{dsn: dsn, m: m, busyTimeout: timeout})
+	return sql.OpenDB(&metricConnector{dsn: dsn, m: m})
 }
 
 func (c *metricConnector) Connect(context.Context) (driver.Conn, error) {
@@ -248,7 +353,7 @@ func (c *metricConnector) Connect(context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &metricConn{Conn: conn, m: c.m, busyTimeout: c.busyTimeout}, nil
+	return &metricConn{Conn: conn, m: c.m}, nil
 }
 
 func (c *metricConnector) Driver() driver.Driver {
@@ -257,52 +362,12 @@ func (c *metricConnector) Driver() driver.Driver {
 
 type metricConn struct {
 	driver.Conn
-	m           *queryMetrics
-	busyTimeout time.Duration
+	m *queryMetrics
 }
 
-type busyBackoff struct {
-	deadline time.Time
-	delay    time.Duration
-	timeout  time.Duration
-}
-
-func newBusyBackoff(timeout time.Duration) busyBackoff {
-	return busyBackoff{deadline: time.Now().Add(timeout), delay: busyRetryInitialDelay, timeout: timeout}
-}
-
-func (b *busyBackoff) retry(ctx context.Context) bool {
-	remaining := time.Until(b.deadline)
-	if b.timeout <= 0 || remaining <= 0 || ctx.Err() != nil {
-		return false
-	}
-	timer := time.NewTimer(min(b.delay, remaining))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-	}
-	b.delay = min(b.delay*2, busyRetryMaxDelay)
-	return true
-}
-
-func withBusyRetry[T any](ctx context.Context, timeout time.Duration, op func() (T, error)) (T, bool, error) {
-	backoff := newBusyBackoff(timeout)
-	waited := false
-	for {
-		value, err := op()
-		if err == nil || !isRetryableLockError(err) {
-			return value, waited, err
-		}
-		if !backoff.retry(ctx) {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return value, waited, ctxErr
-			}
-			return value, waited, err
-		}
-		waited = true
-	}
+func (c *metricConn) observe(query string, start time.Time, rows int64, err error) {
+	elapsed := time.Since(start)
+	c.m.observeResult(query, elapsed, rows, err, elapsed >= lockWaitObservation)
 }
 
 func (c *metricConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
@@ -311,18 +376,12 @@ func (c *metricConn) QueryContext(ctx context.Context, query string, args []driv
 		return nil, driver.ErrSkip
 	}
 	start := time.Now()
-	rows, waited, err := withBusyRetry(ctx, c.busyTimeout, func() (driver.Rows, error) {
-		return q.QueryContext(ctx, query, args)
-	})
+	rows, err := q.QueryContext(ctx, query, args)
 	if err != nil {
-		c.m.observeResult(query, time.Since(start), 0, err, waited)
+		c.observe(query, start, 0, err)
 		return nil, err
 	}
-	return &metricRows{
-		Rows: rows, query: query, args: append([]driver.NamedValue(nil), args...),
-		ctx: ctx, queryer: q, timeout: c.busyTimeout,
-		m: c.m, start: start, waited: waited,
-	}, nil
+	return &metricRows{Rows: rows, query: query, m: c.m, start: start}, nil
 }
 
 func (c *metricConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -331,11 +390,28 @@ func (c *metricConn) ExecContext(ctx context.Context, query string, args []drive
 		return nil, driver.ErrSkip
 	}
 	start := time.Now()
-	res, waited, err := withBusyRetry(ctx, c.busyTimeout, func() (driver.Result, error) {
-		return e.ExecContext(ctx, query, args)
-	})
-	c.m.observeResult(query, time.Since(start), rowsAffected(res), err, waited)
+	res, err := e.ExecContext(ctx, query, args)
+	c.observe(query, start, rowsAffected(query, res), err)
 	return res, err
+}
+
+func (c *metricConn) Prepare(query string) (driver.Stmt, error) {
+	stmt, err := c.Conn.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	return &metricStmt{Stmt: stmt, query: query, m: c.m}, nil
+}
+
+func (c *metricConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if pc, ok := c.Conn.(driver.ConnPrepareContext); ok {
+		stmt, err := pc.PrepareContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		return &metricStmt{Stmt: stmt, query: query, m: c.m}, nil
+	}
+	return c.Prepare(query)
 }
 
 func (c *metricConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
@@ -343,56 +419,85 @@ func (c *metricConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	_, waited, err := withBusyRetry(ctx, c.busyTimeout, func() (driver.Tx, error) {
-		return bt.BeginTx(ctx, opts)
-	})
-	if waited {
+	start := time.Now()
+	tx, err := bt.BeginTx(ctx, opts)
+	elapsed := time.Since(start)
+	_, lockWait := classifySQLiteError(err)
+	if lockWait || elapsed >= lockWaitObservation {
 		c.m.recordLockWait()
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &metricTx{conn: c, ctx: ctx, timeout: c.busyTimeout}, nil
+	return &metricTx{Tx: tx, m: c.m}, nil
 }
 
 type metricTx struct {
-	conn    *metricConn
-	ctx     context.Context
-	timeout time.Duration
+	driver.Tx
+	m *queryMetrics
 }
 
 func (t *metricTx) Commit() error {
-	ctx := context.WithoutCancel(t.ctx)
-	_, waited, err := withBusyRetry(ctx, t.timeout, func() (struct{}, error) {
-		return struct{}{}, t.conn.execRaw(ctx, "COMMIT")
-	})
-	if waited {
-		t.conn.m.recordLockWait()
-	}
-	if err != nil {
-		_ = t.conn.execRaw(ctx, "ROLLBACK")
+	start := time.Now()
+	err := t.Tx.Commit()
+	elapsed := time.Since(start)
+	_, lockWait := classifySQLiteError(err)
+	if lockWait || elapsed >= lockWaitObservation {
+		t.m.recordLockWait()
 	}
 	return err
 }
 
 func (t *metricTx) Rollback() error {
-	ctx := context.WithoutCancel(t.ctx)
-	_, waited, err := withBusyRetry(ctx, t.timeout, func() (struct{}, error) {
-		return struct{}{}, t.conn.execRaw(ctx, "ROLLBACK")
-	})
-	if waited {
-		t.conn.m.recordLockWait()
+	start := time.Now()
+	err := t.Tx.Rollback()
+	elapsed := time.Since(start)
+	_, lockWait := classifySQLiteError(err)
+	if lockWait || elapsed >= lockWaitObservation {
+		t.m.recordLockWait()
 	}
 	return err
 }
 
-func (c *metricConn) execRaw(ctx context.Context, query string) error {
-	e, ok := c.Conn.(driver.ExecerContext)
+type metricStmt struct {
+	driver.Stmt
+	query string
+	m     *queryMetrics
+}
+
+func (s *metricStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	se, ok := s.Stmt.(driver.StmtExecContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	start := time.Now()
+	res, err := se.ExecContext(ctx, args)
+	elapsed := time.Since(start)
+	s.m.observeResult(s.query, elapsed, rowsAffected(s.query, res), err, elapsed >= lockWaitObservation)
+	return res, err
+}
+
+func (s *metricStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	sq, ok := s.Stmt.(driver.StmtQueryContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	start := time.Now()
+	rows, err := sq.QueryContext(ctx, args)
+	if err != nil {
+		elapsed := time.Since(start)
+		s.m.observeResult(s.query, elapsed, 0, err, elapsed >= lockWaitObservation)
+		return nil, err
+	}
+	return &metricRows{Rows: rows, query: s.query, m: s.m, start: start}, nil
+}
+
+func (s *metricStmt) CheckNamedValue(nv *driver.NamedValue) error {
+	chk, ok := s.Stmt.(driver.NamedValueChecker)
 	if !ok {
 		return driver.ErrSkip
 	}
-	_, err := e.ExecContext(ctx, query, nil)
-	return err
+	return chk.CheckNamedValue(nv)
 }
 
 func (c *metricConn) Ping(ctx context.Context) error {
@@ -412,16 +517,11 @@ func (c *metricConn) CheckNamedValue(nv *driver.NamedValue) error {
 
 type metricRows struct {
 	driver.Rows
-	query   string
-	args    []driver.NamedValue
-	ctx     context.Context
-	queryer driver.QueryerContext
-	timeout time.Duration
-	m       *queryMetrics
-	start   time.Time
-	waited  bool
-	count   int64
-	done    bool
+	query string
+	m     *queryMetrics
+	start time.Time
+	count int64
+	done  bool
 }
 
 func (r *metricRows) Next(dest []driver.Value) error {
@@ -433,53 +533,10 @@ func (r *metricRows) Next(dest []driver.Value) error {
 	case errors.Is(err, io.EOF):
 		r.finish(nil)
 		return err
-	case r.count == 0 && r.queryer != nil && isRetryableLockError(err):
-		return r.retryFirstStep(dest, err)
 	default:
 		r.finish(err)
 		return err
 	}
-}
-
-// retryFirstStep re-runs a statement whose first sqlite3_step hit a lock. The
-// driver resets the statement on SQLITE_BUSY, so the only way to preserve the
-// configured busy timeout is to prepare and step it again.
-func (r *metricRows) retryFirstStep(dest []driver.Value, initialErr error) error {
-	backoff := newBusyBackoff(r.timeout)
-	lastErr := initialErr
-	for backoff.retry(r.ctx) {
-		r.waited = true
-		_ = r.Rows.Close()
-		rows, err := r.queryer.QueryContext(r.ctx, r.query, r.args)
-		if err != nil {
-			if !isRetryableLockError(err) {
-				r.finish(err)
-				return err
-			}
-			lastErr = err
-			continue
-		}
-		r.Rows = rows
-		err = rows.Next(dest)
-		switch {
-		case err == nil:
-			r.count++
-			return nil
-		case errors.Is(err, io.EOF):
-			r.finish(nil)
-			return err
-		case isRetryableLockError(err):
-			lastErr = err
-		default:
-			r.finish(err)
-			return err
-		}
-	}
-	if ctxErr := r.ctx.Err(); ctxErr != nil {
-		lastErr = ctxErr
-	}
-	r.finish(lastErr)
-	return lastErr
 }
 
 func (r *metricRows) Close() error {
@@ -493,11 +550,12 @@ func (r *metricRows) finish(err error) {
 		return
 	}
 	r.done = true
-	r.m.observeResult(r.query, time.Since(r.start), r.count, err, r.waited)
+	elapsed := time.Since(r.start)
+	r.m.observeResult(r.query, elapsed, r.count, err, elapsed >= lockWaitObservation)
 }
 
-func rowsAffected(res driver.Result) int64 {
-	if res == nil {
+func rowsAffected(query string, res driver.Result) int64 {
+	if res == nil || !statementChangesRows(query) {
 		return 0
 	}
 	n, err := res.RowsAffected()
@@ -505,4 +563,50 @@ func rowsAffected(res driver.Result) int64 {
 		return 0
 	}
 	return n
+}
+
+func statementChangesRows(query string) bool {
+	shape := strings.TrimSpace(normalizeSQL(query))
+	if shape == "" {
+		return false
+	}
+	word := strings.ToUpper(firstWord(shape))
+	switch word {
+	case "INSERT", "UPDATE", "DELETE", "REPLACE":
+		return true
+	case "WITH":
+		upper := strings.ToUpper(shape)
+		for _, kw := range []string{"INSERT", "UPDATE", "DELETE", "REPLACE"} {
+			if containsSQLWord(upper, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func firstWord(shape string) string {
+	i := 0
+	for i < len(shape) && isIdentifierByte(shape[i]) {
+		i++
+	}
+	return shape[:i]
+}
+
+func containsSQLWord(upper, word string) bool {
+	for offset := 0; offset < len(upper); {
+		idx := strings.Index(upper[offset:], word)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(word)
+		leftOK := start == 0 || !isIdentifierByte(upper[start-1])
+		rightOK := end == len(upper) || !isIdentifierByte(upper[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = end
+	}
+	return false
 }
