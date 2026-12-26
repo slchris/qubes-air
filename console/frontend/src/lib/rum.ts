@@ -106,13 +106,30 @@ function eventName(name: unknown): string {
   return typeof name === 'string' && /^[a-z0-9_-]{1,32}$/i.test(name) ? name : 'other'
 }
 
+const capturedLabels = new WeakMap<object, string>()
+
+function captureLabel(entry: Record<string, any>): void {
+  if (!entry || typeof entry !== 'object') return
+  if (entry.element) {
+    capturedLabels.set(entry, elementLabel(entry.element))
+  } else if (entry.target) {
+    capturedLabels.set(entry, elementLabel(entry.target))
+  } else if (Array.isArray(entry.sources) && entry.sources[0]?.node) {
+    capturedLabels.set(entry, elementLabel(entry.sources[0].node))
+  }
+}
+
+function entryLabel(entry: Record<string, any>, node: unknown): string {
+  return capturedLabels.get(entry) ?? elementLabel(node)
+}
+
 export function lcpSummary(entries: Array<Record<string, any>>): VitalSummary | null {
   const entry = entries.at(-1)
   if (!entry || typeof entry.startTime !== 'number') return null
   return {
     value: entry.startTime,
     attribution: {
-      element: elementLabel(entry.element),
+      element: entryLabel(entry, entry.element),
       renderTime: typeof entry.renderTime === 'number' ? entry.renderTime : 0,
       loadTime: typeof entry.loadTime === 'number' ? entry.loadTime : 0,
     },
@@ -148,7 +165,7 @@ export function clsSummary(entries: Array<Record<string, any>>): VitalSummary | 
     value: Math.round(best.value * 10000) / 10000,
     attribution: {
       shifts: best.shifts,
-      element: elementLabel(source?.node),
+      element: entryLabel(best.largest, source?.node),
       largestShift: Math.round((best.largest.value ?? 0) * 10000) / 10000,
     },
   }
@@ -160,13 +177,19 @@ function isFirstInputCandidate(entry: Record<string, any>): boolean {
   return entry.entryType === 'first-input'
 }
 
+function entryProcessingTime(entry: Record<string, any>): number {
+  const start = typeof entry.processingStart === 'number' ? entry.processingStart : 0
+  const end = typeof entry.processingEnd === 'number' ? entry.processingEnd : start
+  return end - start
+}
+
 function betterInpEntry(candidate: Record<string, any>, current: Record<string, any>): boolean {
   const candidateDuration = typeof candidate.duration === 'number' ? candidate.duration : 0
   const currentDuration = typeof current.duration === 'number' ? current.duration : 0
   if (candidateDuration !== currentDuration) return candidateDuration > currentDuration
-  const candidateEnd = typeof candidate.processingEnd === 'number' ? candidate.processingEnd : 0
-  const currentEnd = typeof current.processingEnd === 'number' ? current.processingEnd : 0
-  if (candidateEnd !== currentEnd) return candidateEnd > currentEnd
+  const candidateProcessing = entryProcessingTime(candidate)
+  const currentProcessing = entryProcessingTime(current)
+  if (candidateProcessing !== currentProcessing) return candidateProcessing > currentProcessing
   const hasTarget = candidate.target && typeof candidate.target === 'object'
   const currentHasTarget = current.target && typeof current.target === 'object'
   return Boolean(hasTarget) && !currentHasTarget
@@ -194,7 +217,7 @@ export function inpSummary(entries: Array<Record<string, any>>): VitalSummary | 
     value: duration,
     attribution: {
       event: eventName(worst.name),
-      element: elementLabel(worst.target),
+      element: entryLabel(worst, worst.target),
       inputDelay: Math.max(0, Math.round(processingStart - start)),
       processingTime: Math.max(0, Math.round(processingEnd - processingStart)),
       presentationDelay: Math.max(0, Math.round(start + duration - processingEnd)),
@@ -273,7 +296,9 @@ export function initWebVitals(
     if (!supported) return false
     try {
       const observer = new PerformanceObserver((list) => {
-        buffer.push(...list.getEntries())
+        const entries = list.getEntries()
+        for (const entry of entries) captureLabel(entry)
+        buffer.push(...entries)
       })
       observer.observe({ type, buffered: true, ...options } as PerformanceObserverInit)
       return true

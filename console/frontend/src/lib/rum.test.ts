@@ -195,6 +195,43 @@ describe('rum metric summaries', () => {
     expect(Number(summary?.attribution.presentationDelay)).toBeLessThan(100)
   })
 
+  it('attributes a slow first handler in an interaction to processing time', () => {
+    const button = { tagName: 'BUTTON', id: 'zz' }
+    const e = (name: string, startTime: number, processingStart: number, processingEnd: number) => ({
+      entryType: 'event',
+      name,
+      interactionId: 4971,
+      startTime,
+      duration: 600,
+      processingStart,
+      processingEnd,
+      target: button,
+    })
+    for (const [name, entries] of [
+      [
+        'keydown',
+        [
+          e('keydown', 535.8, 536, 1136.2),
+          e('keypress', 535.8, 1136.3, 1136.5),
+          e('click', 535.8, 1136.3, 1136.5),
+        ],
+      ],
+      [
+        'pointerup',
+        [
+          e('pointerdown', 554, 554.6, 554.8),
+          e('pointerup', 554.1, 554.9, 1155.1),
+          e('click', 554.1, 1155.1, 1155.2),
+        ],
+      ],
+    ] as Array<[string, Array<Record<string, any>>]>) {
+      const summary = inpSummary(entries)
+      expect(summary?.value, name).toBe(600)
+      expect(Number(summary?.attribution.processingTime), name).toBeGreaterThanOrEqual(500)
+      expect(Number(summary?.attribution.inputDelay), name).toBeLessThan(100)
+    }
+  })
+
   it('ignores interactionId 0 hover events and still accepts first-input', () => {
     for (const name of ['pointerenter', 'mouseenter', 'pointerout', 'mouseout']) {
       const hover = { entryType: 'event', interactionId: 0, duration: 320, startTime: 1, name }
@@ -280,6 +317,49 @@ describe('rum collection lifecycle', () => {
     target.dispatchEvent(new Event('pagehide'))
 
     expect(metrics.map((metric) => metric.name)).toEqual(['LCP'])
+  })
+
+  it('keeps element labels captured before elements leave the page', () => {
+    const { target } = fakeWindow()
+    const metrics = collectMetrics(target)
+    initWebVitals({ VITE_RUM_SAMPLE_RATE: '1' }, target)
+    document.body.innerHTML = '<p id="hero"></p><button id="save"></button>'
+    const hero = document.getElementById('hero')!
+    const save = document.getElementById('save')!
+    const live = (node: Element) => (node.isConnected ? node : null)
+    FakePerformanceObserver.forType('largest-contentful-paint')!.emit([
+      {
+        startTime: 300,
+        get element() {
+          return live(hero)
+        },
+      },
+    ])
+    FakePerformanceObserver.forType('event')!.emit([
+      {
+        entryType: 'event',
+        name: 'click',
+        interactionId: 7,
+        startTime: 900,
+        duration: 600,
+        processingStart: 901,
+        processingEnd: 1500,
+        get target() {
+          return live(save)
+        },
+      },
+    ])
+    hero.remove()
+    save.remove()
+    target.dispatchEvent(new Event('pagehide'))
+    document.body.innerHTML = ''
+
+    expect(metrics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'LCP', attribution: expect.objectContaining({ element: 'p#hero' }) }),
+        expect.objectContaining({ name: 'INP', attribution: expect.objectContaining({ element: 'button#save' }) }),
+      ]),
+    )
   })
 
   it('falls back to first-input when no event entry crosses the duration threshold', () => {
